@@ -956,7 +956,9 @@ def _fused_virtual(q,k,v,a,virtual_ranges,leaf_to_virtual,kc,threshold,route,
                                     prefetch_summary=sm80_prefetch_summary,
                                     skip_final_tile_barrier=sm80_skip_final_tile_barrier)
                         if capability in ((8,0), (8,6), (8,9)) else
-                        FusedKernel(t,external_route=external,packed_external_route=packed_external,skip_external_route_qk=skip_external_route_qk,hybrid_route=hybrid,export_route=export_route,force_local_blocks=force_local_blocks,reuse_k_pipeline_for_ak=sm90_reuse_k_pipeline_for_ak)
+                        # This callable is cached across text lengths. Keep tail
+                        # bounds dynamic instead of specializing to the first t.
+                        FusedKernel(None,external_route=external,packed_external_route=packed_external,skip_external_route_qk=skip_external_route_qk,hybrid_route=hybrid,export_route=export_route,force_local_blocks=force_local_blocks,reuse_k_pipeline_for_ak=sm90_reuse_k_pipeline_for_ak)
                         if capability==(9,0) else
                         FusedKernel(external_route=external,packed_external_route=packed_external,
                                     skip_external_route_qk=skip_external_route_qk,

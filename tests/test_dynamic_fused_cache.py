@@ -1,4 +1,4 @@
-"""Fused SM80/SM120 callables reuse dynamic text extents and Top-K ratios."""
+"""Fused SM80/SM90/SM120 callables reuse dynamic text extents and Top-K ratios."""
 
 import pytest
 import torch
@@ -121,6 +121,91 @@ def test_sm120_compiled_callable_reuses_different_sink_lengths(execution):
         81,
         **options,
     )[:, :video_tokens]
+    torch.cuda.synchronize()
+    assert torch.equal(reused, fresh)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+def test_sm90_compiled_callable_reuses_different_sink_lengths():
+    """Hopper must not retain first-call token-tail specializations."""
+    if torch.cuda.get_device_capability() != (9, 0):
+        pytest.skip("SM90 required")
+
+    import h3_sparse_attention.sol_numerator_virtual_q as fused
+
+    torch.manual_seed(813)
+    video_tokens = 8192
+    heads = 2
+
+    def inputs(sink_tokens):
+        total_tokens = video_tokens + sink_tokens
+        blocks = (total_tokens + 63) // 64
+        q, k, v = [
+            torch.randn(
+                1,
+                total_tokens,
+                heads,
+                128,
+                device="cuda",
+                dtype=torch.bfloat16,
+            )
+            for _ in range(3)
+        ]
+        ranges = torch.tensor(
+            [[0, video_tokens], [video_tokens, total_tokens]],
+            device="cuda",
+            dtype=torch.int64,
+        )
+        mapping = torch.tensor(
+            [0] * (video_tokens // 64)
+            + [1] * (blocks - video_tokens // 64),
+            device="cuda",
+            dtype=torch.int64,
+        )
+        anchors = fused.build_virtual_anchors(q, ranges)
+        centroids = fused.reduce_virtual_key_centroids(k)
+        route = torch.full(
+            (1, video_tokens // 64, heads, (blocks + 31) // 32),
+            -1,
+            device="cuda",
+            dtype=torch.int32,
+        )
+        return q, k, v, anchors, ranges, mapping, centroids, route
+
+    def run(data, sink_tokens):
+        q, k, v, anchors, ranges, mapping, centroids, route = data
+        return fused._fused_virtual(
+            q,
+            k,
+            v,
+            anchors,
+            ranges,
+            mapping,
+            centroids,
+            None,
+            route,
+            video_tokens,
+            sink_tokens,
+            force_local_blocks=False,
+            _query_tokens=video_tokens,
+            skip_external_route_qk=True,
+        )[:, :video_tokens].clone()
+
+    shorter = inputs(64)
+    longer = inputs(81)
+    fused._FUSED_COMPILED.clear()
+    fused._FUSED_COMPILE_CALLS = 0
+    fused._FUSED_COMPILE_SECONDS = 0.0
+
+    run(shorter, 64)
+    reused = run(longer, 81)
+    reused_stats = fused.fused_compile_cache_stats()
+    assert reused_stats["entries"] == 1
+    assert reused_stats["compile_calls"] == 1
+    assert torch.isfinite(reused).all()
+
+    fused._FUSED_COMPILED.clear()
+    fresh = run(longer, 81)
     torch.cuda.synchronize()
     assert torch.equal(reused, fresh)
 

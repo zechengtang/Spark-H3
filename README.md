@@ -170,6 +170,15 @@ with ComfyUI packaging or compatibility work.
 | 🗓️ Planned | Fused Spark kernels for SM90 and SM100 | Pending hardware resources |
 | ✅ Released | Spark-H3 technical report | [arXiv:2611.24256](https://arxiv.org/abs/2611.24256) |
 
+### SM90 dynamic-length cache fix (December 3, 2026)
+
+Fixed a dynamic-length kernel cache issue affecting only the Diffusers inference
+path on SM90. The first model inference is unaffected. In subsequent inferences
+within the same process, a change in text/context token count could cause incorrect
+results when reusing the initially compiled Spark kernel. Tail-block bounds now
+use runtime lengths, allowing safe cache reuse across text lengths. The ComfyUI
+inference path is unaffected.
+
 ### ComfyUI
 
 | Version | Date | Status | Main improvements / expected updates | Release / tracking |
