@@ -51,14 +51,15 @@ Spark 节点最前面的 `mode` 按 `fidelity / speed / custom / dense` 排列�
 按钮：“双采高分辨率二阶段：建议使用 mode=speed → 一键切换”。点击即可应用
 speed 预设。
 
-`sparse_scope` 默认是 `target-video`，完整保留原有 target-only 布局和 direct-output
-路径。Ref2VA 可以选择 `joint-video`，把具有多个时间位置的参考视频视觉 token 和
+当前源码中新节点和未填写该参数的调用默认使用 `sparse_scope=joint-video`。
+该默认值调整将随下个版本发布。下拉选项保留 `target-video`，用于仅稀疏目标视频。
+旧工作流及 API 调用中已保存或显式指定的 `target-video` 会保留。旧工作流若保存为 `target-video`，Ref2VA 用户需手动改为 `joint-video` 并保存。
+已发布的 v0.2.0 安装包默认仍是 `target-video`，但已支持手动选择 `joint-video`。
+Ref2VA 使用 `joint-video` 时，会把具有多个时间位置的参考视频视觉 token 和
 生成目标视频放入同一个稀疏域，统一执行 Reblock、Top-K 和 Reweight；静态参考图、
 文本、参考音频和目标音频仍保持 exact。没有参考视频视觉 token 时，`joint-video`
 自动使用完全相同的 target-video 路径。由于 `joint-video` 会扩大候选集合，建议优先使用
 `topk_ratio`；固定 `topk_blocks` 在更大候选集合中对应的实际比例会降低。
-当未连接外部输入且仍选择 `target-video` 时，节点会显示一个不参与序列化的提醒按钮，
-显示“带视频条件的 Ref2VA：建议使用 sparse_scope=joint-video → 一键切换”；点击即可切换。
 
 `producer_chunk` 是 Spark Q/K/V producer 每次处理的 token 数，默认 `16384`，
 必须是 64 的正整数倍。减小它可能降低 producer 阶段的临时显存，但会增加分块调用

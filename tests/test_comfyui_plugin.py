@@ -23,6 +23,7 @@ from comfyui_nodes import (
     _dense_attention_override,
     _dense_block_args,
     _make_spark_layout,
+    _make_target_spark_layout,
     _make_kj_low_vram_attention_override,
     _make_kj_low_vram_spark_block_patch,
     _spark_h3_kitchen_attention,
@@ -146,7 +147,8 @@ def test_comfy_layout_moves_target_video_first_and_roundtrips():
     torch.testing.assert_close(restored, values)
 
 
-def test_comfy_target_scope_keeps_released_layout_path():
+@pytest.mark.parametrize("scope", ["joint-video", "target-video"])
+def test_comfy_static_reference_scope_keeps_released_layout_path(scope):
     positions = torch.zeros(12, 3, dtype=torch.float64)
     positions[2:6] = torch.tensor(
         [[0, 0, 0], [0, 0, 1], [0, 1, 0], [0, 1, 1]],
@@ -164,9 +166,9 @@ def test_comfy_target_scope_keeps_released_layout_path():
         position_ids=positions,
     )
 
-    implicit = _make_spark_layout(layout, 12, torch.device("cpu"))
+    implicit = _make_target_spark_layout(layout, 12, torch.device("cpu"))
     explicit = _make_spark_layout(
-        layout, 12, torch.device("cpu"), sparse_scope="target-video"
+        layout, 12, torch.device("cpu"), sparse_scope=scope
     )
     assert explicit.grid == implicit.grid == (1, 2, 2)
     assert explicit.video_tokens == implicit.video_tokens == 4
@@ -176,7 +178,11 @@ def test_comfy_target_scope_keeps_released_layout_path():
     )
 
 
-def test_comfy_ref_target_scope_packs_visual_references_and_restores_order():
+@pytest.mark.parametrize("scope, joint", [
+    (None, True), ("joint-video", True),
+    ("target-video", False),
+])
+def test_comfy_reference_video_scope_default_and_saved_choice(scope, joint):
     positions = torch.zeros(12, 3, dtype=torch.float64)
     positions[2:6] = torch.tensor(
         [[0, 0, 0], [0, 0, 1], [1, 0, 0], [1, 0, 1]],
@@ -194,17 +200,25 @@ def test_comfy_ref_target_scope_packs_visual_references_and_restores_order():
         position_ids=positions,
     )
 
-    spark = _make_spark_layout(
-        layout, 12, torch.device("cpu"), sparse_scope="joint-video"
+    kwargs = {} if scope is None else {"sparse_scope": scope}
+    state = _RunState.create(20, 0.2, 0.2, **kwargs)
+    assert state.sparse_scope == ("joint-video" if joint else "target-video")
+    expected = (
+        list(range(2, 6)) + list(range(8, 12)) + [0, 1, 6, 7]
+        if joint else list(range(8, 12)) + list(range(8))
     )
-    assert spark.grid == (4, 1, 2)
-    assert spark.video_tokens == 8
-    assert spark.video_start is None
-    assert spark.permutation.tolist() == list(range(2, 6)) + list(range(8, 12)) + [0, 1, 6, 7]
-    values = torch.arange(12)
-    torch.testing.assert_close(
-        values[spark.permutation][spark.inverse_permutation], values
-    )
+    for spark in (
+        _make_spark_layout(layout, 12, torch.device("cpu"), **kwargs),
+        state.spark_layout(layout, 12, torch.device("cpu")),
+    ):
+        assert spark.grid == ((4, 1, 2) if joint else (2, 1, 2))
+        assert spark.video_tokens == (8 if joint else 4)
+        assert spark.video_start == (None if joint else 8)
+        assert spark.permutation.tolist() == expected
+        values = torch.arange(12)
+        torch.testing.assert_close(
+            values[spark.permutation][spark.inverse_permutation], values
+        )
 
 
 def test_comfy_ref_target_scope_uses_flat_grid_for_mixed_resolutions():
@@ -263,7 +277,8 @@ def test_comfy_ref_target_scope_keeps_static_reference_images_exact():
     )
 
 
-def test_comfy_ref_target_without_reference_is_identical_to_target():
+@pytest.mark.parametrize("scope", ["joint-video", "target-video"])
+def test_comfy_ref_target_without_reference_is_identical_to_target(scope):
     positions = torch.zeros(6, 3, dtype=torch.float64)
     positions[2:6] = torch.tensor(
         [[0, 0, 0], [0, 0, 1], [0, 1, 0], [0, 1, 1]],
@@ -273,19 +288,23 @@ def test_comfy_ref_target_without_reference_is_identical_to_target():
         segments=[(0, 2, "text"), (2, 6, "video")],
         position_ids=positions,
     )
-    target = _make_spark_layout(layout, 6, torch.device("cpu"), "target")
-    combined = _make_spark_layout(layout, 6, torch.device("cpu"), "joint-video")
+    target = _make_target_spark_layout(layout, 6, torch.device("cpu"))
+    combined = _make_spark_layout(layout, 6, torch.device("cpu"), scope)
     assert combined.grid == target.grid
     assert combined.video_start == target.video_start
     assert torch.equal(combined.permutation, target.permutation)
 
 
-def test_comfy_sparse_scope_validation():
+@pytest.mark.parametrize("node_class", [
+    MiniMaxH3SparkAttentionSM86, MiniMaxH3SparkAttentionSM89,
+    MiniMaxH3SparkAttentionSM120,
+])
+def test_comfy_sparse_scope_validation(node_class):
     with pytest.raises(ValueError, match="sparse_scope"):
         _RunState.create(20, 0.2, 0.2, sparse_scope="invalid")
-    optional = MiniMaxH3SparkAttentionSM120.INPUT_TYPES()["optional"]
-    assert optional["sparse_scope"][0] == ["target-video", "joint-video"]
-    assert optional["sparse_scope"][1]["default"] == "target-video"
+    optional = node_class.INPUT_TYPES()["optional"]
+    assert optional["sparse_scope"][0] == ["joint-video", "target-video"]
+    assert optional["sparse_scope"][1]["default"] == "joint-video"
     assert list(optional) == [
         "dense_backend", "tail_granularity", "reblock_layout", "sparse_scope",
         "producer_chunk", "chunk_path",
@@ -399,14 +418,17 @@ def test_comfy_chunked_switch_selects_native_attention_path(monkeypatch):
     assert controller.counts["sparse:spark_comfy_native"] == 3
 
 
-def test_legacy_target_sparse_scope_maps_to_target_video():
-    state = _RunState.create(20, 0.2, 0.2, sparse_scope="target")
+def test_saved_target_sparse_scope_preserves_target_video():
+    state = _RunState.create(20, 0.2, 0.2, sparse_scope="target-video")
     assert state.sparse_scope == "target-video"
 
 
-def test_legacy_ref_target_sparse_scope_maps_to_joint_video():
-    state = _RunState.create(20, 0.2, 0.2, sparse_scope="ref+target")
-    assert state.sparse_scope == "joint-video"
+@pytest.mark.parametrize("scope", ["target", "ref+target"])
+def test_removed_sparse_scope_alias_is_rejected(scope):
+    with pytest.raises(ValueError, match="sparse_scope"):
+        _RunState.create(20, 0.2, 0.2, sparse_scope=scope)
+    with pytest.raises(ValueError, match="sparse_scope"):
+        _make_spark_layout(None, 0, torch.device("cpu"), sparse_scope=scope)
 
 
 def test_ref2va_12fps_480p_layout_matches_validated_diffusers_shape():
@@ -1325,8 +1347,12 @@ def test_sol_node_delegates_to_comfyui_official_patch(monkeypatch, chunk_path):
         })
         return patched
 
-    import comfy_extras.nodes_sparse_attention as official_module
-    monkeypatch.setattr(official_module, "apply_block_sparse_attention", official)
+    comfy_extras = ModuleType("comfy_extras")
+    official_module = ModuleType("comfy_extras.nodes_sparse_attention")
+    official_module.apply_block_sparse_attention = official
+    comfy_extras.nodes_sparse_attention = official_module
+    monkeypatch.setitem(sys.modules, "comfy_extras", comfy_extras)
+    monkeypatch.setitem(sys.modules, "comfy_extras.nodes_sparse_attention", official_module)
     (patched,) = MiniMaxH3SolAttentionSM120().patch(
         model, "fidelity", 20, "warmup_steps", 0.9, 4, 1, 4096, True, 1.0,
         chunk_path=chunk_path,

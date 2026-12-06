@@ -64,17 +64,21 @@ unlinked controls. In `fidelity`, a non-serialized reminder button offers one-cl
 switching to `speed`, as recommended for the high-resolution second pass of a
 two-pass workflow.
 
-`sparse_scope` defaults to `target-video`, which preserves the released target-only
-layout and direct-output path. Select `joint-video` for Ref2VA to place both
+In the current source, `sparse_scope` defaults to `joint-video` for new nodes
+and calls that omit the parameter. This default change will ship in the next
+release. The dropdown also offers `target-video` for target-only attention.
+Existing workflows and API calls keep their saved or explicitly requested
+`target-video` choice. For Ref2VA workflows saved with `target-video`, manually switch
+to `joint-video` and save.
+Released v0.2.0 packages still default to `target-video`, but already support
+selecting `joint-video` manually.
+For Ref2VA, `joint-video` places both
 multi-timestep reference-video visual rows and the generated target video in
 one shared sparse domain with joint Reblock, Top-K, and Reweight; static
 reference images, text, reference audio, and target audio remain exact. With no
 reference-video visual rows, `joint-video` automatically uses the identical
 target-only path. Prefer `topk_ratio` with `joint-video`, because a fixed
-`topk_blocks` budget represents
-a smaller fraction of the enlarged candidate set. While an unlinked
-`sparse_scope` remains `target-video`, a non-serialized reminder offers one-click
-switching to `joint-video` for Ref2VA tasks with video conditioning.
+`topk_blocks` budget represents a smaller fraction of the enlarged candidate set.
 
 `producer_chunk` optionally controls how many tokens the Spark Q/K/V producer
 handles per chunk. It defaults to `16384` and must be a positive multiple of

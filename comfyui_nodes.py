@@ -1,9 +1,10 @@
 """ComfyUI model patch for the native MiniMax-H3 implementation.
 
 The native ComfyUI model packs tokens as ``[conditioning | target audio |
-target video]`` while Spark-H3 expects the target video first.  This adapter
-uses ComfyUI's published ``minimax_h3_layout`` to move only the target-video
-rows to the front, runs Spark, and restores the original order afterwards.
+target video]`` while Spark-H3 expects its sparse visual rows first. This
+adapter uses ComfyUI's published ``minimax_h3_layout`` to pack eligible
+reference-video and target-video rows first, runs Spark, and restores the
+original order afterwards.
 """
 from __future__ import annotations
 
@@ -44,15 +45,8 @@ _DENSE_ATTENTION_FUNCTIONS = {
     "sage": "sage",
 }
 _SPARK_MODES = ("fidelity", "speed", "custom", "dense")
-_SPARSE_SCOPES = ("target-video", "joint-video")
-_LEGACY_SPARSE_SCOPES = {
-    "target": "target-video",
-    "ref+target": "joint-video",
-}
-
-
-def _normalize_sparse_scope(sparse_scope: str) -> str:
-    return _LEGACY_SPARSE_SCOPES.get(sparse_scope, sparse_scope)
+_SPARSE_SCOPES = ("joint-video", "target-video")
+_DEFAULT_SPARSE_SCOPE = "joint-video"
 
 
 class _Unsupported(RuntimeError):
@@ -367,9 +361,8 @@ def _make_spark_layout(
     layout,
     sequence_length: int,
     device: torch.device,
-    sparse_scope: str = "target-video",
+    sparse_scope: str = _DEFAULT_SPARSE_SCOPE,
 ) -> ComfyPackedLayout:
-    sparse_scope = _normalize_sparse_scope(sparse_scope)
     if sparse_scope == "target-video":
         return _make_target_spark_layout(layout, sequence_length, device)
     if sparse_scope == "joint-video":
@@ -387,7 +380,7 @@ class _RunState:
     target_capability: tuple[int, int] = (12, 0)
     warmup_mode: str = "warmup_ratio"
     warmup_steps: int = 4
-    sparse_scope: str = "target-video"
+    sparse_scope: str = _DEFAULT_SPARSE_SCOPE
     producer_chunk: int = _PRODUCER_CHUNK
     chunk_path: str = "none"
     previous_sigma: float | None = None
@@ -414,7 +407,7 @@ class _RunState:
         warmup_mode: str = "warmup_ratio",
         warmup_steps: int = 4,
         reblock_layout: str = "q_reuse_k",
-        sparse_scope: str = "target-video",
+        sparse_scope: str = _DEFAULT_SPARSE_SCOPE,
         producer_chunk: int = _PRODUCER_CHUNK,
         chunk_path: str = "none",
         target_capability: tuple[int, int] = (12, 0),
@@ -429,7 +422,6 @@ class _RunState:
             raise ValueError("producer_chunk must be a positive multiple of 64")
         if chunk_path not in ("none", "keep_k", "drop_k"):
             raise ValueError("chunk_path must be 'none', 'keep_k' or 'drop_k'")
-        sparse_scope = _normalize_sparse_scope(sparse_scope)
         if sparse_scope not in _SPARSE_SCOPES:
             raise ValueError(
                 f"sparse_scope must be one of {', '.join(_SPARSE_SCOPES)}"
@@ -899,7 +891,7 @@ def _make_kj_low_vram_attention_override(
             transformer_options["minimax_h3_layout"], tokens, q.device
         )
         # KJNodes produces BHSD in ComfyUI's native packed order. Spark takes
-        # contiguous BTHD with the target-video segment first. index_select
+        # contiguous BTHD with the selected sparse visual rows first. index_select
         # both converts the layout and materializes the strided QKV views.
         q_bthd, k_bthd, v_bthd = (
             tensor.transpose(1, 2).index_select(1, layout.permutation).contiguous()
@@ -1140,8 +1132,8 @@ class MiniMaxH3SparkAttentionSM120:
                                     "tooltip": "reblock 布局：q_reuse_k 只构造 K 侧布局并让 Q 复用，减少 M2、树构建和索引开销；independent 分别构造 Q/K 布局，用于兼容旧结果。"}),
                 "sparse_scope": (
                     list(_SPARSE_SCOPES),
-                    {"default": "target-video",
-                     "tooltip": "稀疏视觉范围：target-video（默认）只稀疏目标视频；joint-video 将参考视频与目标视频放入同一个稀疏域，统一执行 Reblock、Top-K 和 Reweight。静态参考图、文本和音频仍保持 exact。"},
+                    {"default": _DEFAULT_SPARSE_SCOPE,
+                     "tooltip": "稀疏视觉范围：joint-video（默认）联合稀疏参考视频与目标视频；target-video 仅稀疏目标视频。旧工作流已保存的选择会保留；Ref2VA 用户可手动切换到 joint-video。无参考视频时两者路径相同；静态参考图、文本和音频保持 exact。"},
                 ),
                 "producer_chunk": (
                     "INT",
@@ -1190,7 +1182,7 @@ class MiniMaxH3SparkAttentionSM120:
         midpoint_direction_mode="legacy",
         reblock_layout="q_reuse_k",
         dense_backend="inherit",
-        sparse_scope="target-video",
+        sparse_scope=_DEFAULT_SPARSE_SCOPE,
         producer_chunk=_PRODUCER_CHUNK,
         chunk_path="none",
     ):
