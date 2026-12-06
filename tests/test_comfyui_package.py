@@ -31,6 +31,15 @@ def _load(name: str, path: Path):
     return module
 
 
+@pytest.mark.skipif(shutil.which("node") is None, reason="Node.js required")
+def test_sparse_scope_workflow_loading():
+    result = subprocess.run(
+        ["node", "--test", str(ROOT / "tests/comfyui_sparse_scope.cjs")],
+        capture_output=True, text=True,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
 def test_standalone_package_is_small_complete_and_importable(tmp_path):
     builder = _load("build_comfyui_package", ROOT / "tools/build_comfyui_package.py")
     package = builder.assemble(
@@ -56,7 +65,7 @@ def test_standalone_package_is_small_complete_and_importable(tmp_path):
     assert 'mode.value = "custom"' in mode_widget_source
     assert '"双采高分辨率二阶段：建议使用 mode=speed → 一键切换"' in mode_widget_source
     assert '"Dense warmup 加速：可使用 dense_backend=kitchen → 一键切换"' in mode_widget_source
-    assert '"带视频条件的 Ref2VA：建议使用 sparse_scope=joint-video → 一键切换"' in mode_widget_source
+    assert "_sparkRef2VAHint" not in mode_widget_source
     assert "{ serialize: false }" in mode_widget_source
     node_source = (package / "comfyui_nodes.py").read_text(encoding="utf-8")
     assert '"producer_chunk": (' in node_source

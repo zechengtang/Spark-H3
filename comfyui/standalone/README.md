@@ -201,14 +201,22 @@ or compiling only the producer does not enable `drop_k`.
 Spark defaults to legacy midpoint directions, FP32 global anchors, exact
 key-block budgets, query-granularity tails, and `q_reuse_k` reblocking.
 
-`sparse_scope=target-video` preserves the original target-only layout and direct-output
-path. For Ref2VA, `sparse_scope=joint-video` places multi-timestep `ref_img`
+The current source defaults to `sparse_scope=joint-video` for new nodes and
+calls that omit the parameter. This default change will ship in the next
+release. The dropdown retains `target-video` as a working target-only option.
+Existing workflows and API calls preserve saved or explicitly requested
+`target-video` choices. For Ref2VA workflows saved with `target-video`, manually switch
+to `joint-video` and save.
+Released v0.2.0 packages still default to `target-video`, so select
+`joint-video` manually for reference-video Ref2VA workflows.
+
+The optional `sparse_scope=target-video` setting keeps reference videos exact
+and sparsifies only the target video. For Ref2VA, `sparse_scope=joint-video` places multi-timestep `ref_img`
 rows and target-video rows in one shared sparse domain with joint Reblock,
 Top-K, and Reweight, while text and audio remain exact. If no visual reference
-is present, it automatically uses the identical target-only path. Prefer
+is present, it automatically uses the original target-only layout and direct-output path. Prefer
 `topk_ratio` for `joint-video`; a fixed `topk_blocks` value covers a smaller
-fraction after reference blocks are added. An unlinked target scope displays a
-non-serialized one-click reminder for video-conditioned Ref2VA workflows.
+fraction after reference blocks are added.
 
 `producer_chunk` is an optional Spark-node setting for the number of tokens
 handled by each Q/K/V producer chunk. It defaults to `16384` and must be a

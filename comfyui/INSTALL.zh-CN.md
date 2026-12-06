@@ -4,7 +4,7 @@
 
 ## 支持范围
 
-- ComfyUI 0.38.x–0.40.x 或 0.42.x–0.44.x，且已包含原生 MiniMax-H3 支持。
+- ComfyUI 0.38.x–0.40.x 或 0.42.x–0.47.x，且已包含原生 MiniMax-H3 支持。
 - Linux 或 Windows x86_64。
 - Python 3.12+、支持 CUDA 的 PyTorch（`torch.version.cuda >= 13.0`），以及支持 CUDA BF16 的 NVIDIA GPU。安装器不检查 PyTorch 版本号。
 - SM86：GeForce RTX 30 系。
@@ -217,7 +217,7 @@ Windows 便携版可以运行：
 - ZIP 是否与 Linux 或 Windows 匹配。
 - `sm86`、`sm89` 或 `sm120` 是否与 GPU 匹配。
 - 文件名是否包含 `cu130`。
-- ComfyUI 是否为 0.38.x–0.40.x 或 0.42.x–0.44.x 的受支持版本。
+- ComfyUI 是否为 0.38.x–0.40.x 或 0.42.x–0.47.x 的受支持版本。
 - 安装命令是否使用了 ComfyUI 自己的 Python。
 
 安装器会先检查 ZIP 内的 wheel，再查找匹配的 Release wheel。若不希望在找不到 wheel 时自动尝试源码构建，可添加：
@@ -306,7 +306,7 @@ CUDA 13.0 源码构建目标为：SM86 使用 `86`，SM89 使用 `89`，SM120 �
 
 ## 发布包与后端身份说明
 
-- 每个正式 ZIP 同时支持 ComfyUI 0.38.x–0.40.x 和 0.42.x–0.44.x。
+- 每个正式 ZIP 同时支持 ComfyUI 0.38.x–0.40.x 和 0.42.x–0.47.x。
 - ZIP 文件名和包内 `spark_h3_build.json` 会记录目标平台。
 - Linux 包只接受 `linux_x86_64` 或兼容的 manylinux wheel；Windows 包只接受 `win_amd64` wheel。
 - 正式后端身份分别为 `+spark.h3.sm86.cu130.1`、`+spark.h3.sm89.cu130.1` 和 `+spark.h3.sm120.cu130.1`。
