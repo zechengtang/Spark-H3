@@ -30,24 +30,16 @@
 
 </div>
 
+> 🎉 **Spark-H3 v0.2.1 正式发布！**（2026 年 12 月 12 日）
+>
+> 感谢 ComfyUI 团队在 [ComfyUI 0.48.0](https://github.com/Comfy-Org/ComfyUI/releases/tag/v0.48.0) 中正式集成 Spark-Attn！特别感谢 [Kijai](https://github.com/Comfy-Org/ComfyUI/pull/17988) 为此次集成和分块显存优化所做的贡献。在 **Model Sparse Attention** 节点中将 `method` 设为 `spark-attn` 即可使用。
+>
+> 如果你使用 Spark-H3 独立节点，可[**升级至 v0.2.1**](https://github.com/zechengtang/Spark-H3/releases/tag/comfyui-v0.2.1) 解决 ComfyUI 0.48.x 下缺少 `spark_attn` 参数的报错。新版还将 `sparse_scope` 的默认值调整为 `joint-video`，并修复了与 HyperFlow-H3(-Flash) 的兼容性问题。
+
 > [!NOTE]
 > **Spark-H3 技术报告（2026 年 11 月 18 日）**
 >
 > 我们已发布 Spark-H3 技术报告。[在 arXiv 上阅读](https://arxiv.org/abs/2611.24256)。
-
-> [!IMPORTANT]
-> **ComfyUI v0.2.0 正式版：** Spark-H3 现使用独立的
-> `spark-h3-kitchen` 发行包和 `spark_h3_kitchen` 导入命名空间，不再替换或锁定
-> ComfyUI 官方的 `comfy-kitchen`。支持 ComfyUI 0.38.x–0.40.x 和
-> 0.42.x–0.47.x。
-> **正式使用明确推荐默认的 `spark-h3-kitchen` 0.2.37；该版本在发布测试中的
-> 速度和稳定性均优于 0.2.39。**
-> **[查看 v0.2.0 发布说明](https://github.com/zechengtang/Spark-H3/releases/tag/comfyui-v0.2.0)**
-
-> [!TIP]
-> 当前源码中新建的 Spark 节点和省略该参数的 API 调用默认使用 `sparse_scope=joint-video`。v0.2.0 安装包仍默认使用 `target-video`。已有工作流会保留保存的选项。
-> FL2VA 下两种设置都只稀疏目标视频。使用参考视频的 Ref2VA 工作流建议选择 `joint-video`，以减少参考视频带来的额外计算。
-> **[`sparse_scope` 的定义和解释](docs/sparse_scope.md)**
 
 > **VPack v0.1.0：** 独立的 ComfyUI 插件，用于压缩 Ref2VA 任务中的参考视频；
 > 推荐使用默认的 `2/5`。

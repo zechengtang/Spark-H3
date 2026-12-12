@@ -30,24 +30,16 @@
 
 </div>
 
+> 🎉 **Spark-H3 v0.2.1 is out!** (December 12, 2026)
+>
+> Thank you to the ComfyUI team for bringing Spark-Attn to [ComfyUI 0.48.0](https://github.com/Comfy-Org/ComfyUI/releases/tag/v0.48.0)! Special thanks to [Kijai](https://github.com/Comfy-Org/ComfyUI/pull/17988) for integrating Spark-Attn and reducing peak VRAM usage with chunked computation. To use it, set `method` to `spark-attn` in the **Model Sparse Attention** node.
+>
+> If you use the standalone Spark-H3 nodes, **[download v0.2.1](https://github.com/zechengtang/Spark-H3/releases/tag/comfyui-v0.2.1)** to fix the missing `spark_attn` argument error in ComfyUI 0.48.x. This release also sets the default `sparse_scope` to `joint-video` and fixes a compatibility issue with HyperFlow-H3(-Flash).
+
 > [!NOTE]
 > **Spark-H3 technical report (November 18, 2026)**
 >
 > We released the Spark-H3 technical report. [Read it on arXiv](https://arxiv.org/abs/2611.24256).
-
-> [!IMPORTANT]
-> **ComfyUI v0.2.0 release:** Spark-H3 now uses the isolated
-> `spark-h3-kitchen` distribution and `spark_h3_kitchen` import namespace.
-> It no longer replaces or pins ComfyUI's official `comfy-kitchen` package.
-> The release supports ComfyUI 0.38.x–0.40.x and 0.42.x–0.47.x.
-> **For production use, we recommend the default `spark-h3-kitchen` 0.2.37,
-> which delivered better speed and stability in release testing.**
-> **[Read the v0.2.0 release notes](https://github.com/zechengtang/Spark-H3/releases/tag/comfyui-v0.2.0)**
-
-> [!TIP]
-> The current source defaults to `sparse_scope=joint-video` for new Spark nodes and API calls that omit this option. The v0.2.0 packages still default to `target-video`. Existing workflows keep their saved choice.
-> Both options use the same target-only layout for FL2VA. For Ref2VA with a reference video, we recommend `joint-video` to reduce the extra attention work.
-> **[Definition and explanation of `sparse_scope`](docs/sparse_scope.en.md)**
 
 > **VPack v0.1.0:** A separate ComfyUI plugin that compresses reference
 > videos in Ref2VA workflows. We recommend its default `2/5` setting.
