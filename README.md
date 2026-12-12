@@ -31,9 +31,9 @@
 </div>
 
 > [!IMPORTANT]
-> **Spark-H3 v0.2.1 is out!** (December 12, 2026)
+> **Spark-H3 v0.2.1 Released!** (December 12, 2026)
 >
-> Thank you to the ComfyUI team for bringing Spark-Attn to [ComfyUI 0.48.0](https://github.com/Comfy-Org/ComfyUI/releases/tag/v0.48.0)! Special thanks to [Kijai](https://github.com/Comfy-Org/ComfyUI/pull/17988) for integrating Spark-Attn and reducing peak VRAM usage with chunked computation. 🎉
+> Many thanks to the ComfyUI team for adding native Spark-Attn support in [ComfyUI 0.48.0](https://github.com/Comfy-Org/ComfyUI/releases/tag/v0.48.0)! 🎉 Special thanks to [Kijai](https://github.com/Comfy-Org/ComfyUI/pull/17988) for integrating Spark-Attn and optimizing it for speed and memory efficiency.
 >
 > To use it, set `method` to `spark-attn` in the **Model Sparse Attention** node.
 >
