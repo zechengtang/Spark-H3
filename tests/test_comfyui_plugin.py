@@ -1,3 +1,4 @@
+import inspect
 import os
 from collections import Counter
 from pathlib import Path
@@ -305,6 +306,7 @@ def test_comfy_sparse_scope_validation(node_class):
     optional = node_class.INPUT_TYPES()["optional"]
     assert optional["sparse_scope"][0] == ["joint-video", "target-video"]
     assert optional["sparse_scope"][1]["default"] == "joint-video"
+    assert inspect.signature(node_class.patch).parameters["sparse_scope"].default == "joint-video"
     assert list(optional) == [
         "dense_backend", "tail_granularity", "reblock_layout", "sparse_scope",
         "producer_chunk", "chunk_path",
@@ -429,6 +431,49 @@ def test_removed_sparse_scope_alias_is_rejected(scope):
         _RunState.create(20, 0.2, 0.2, sparse_scope=scope)
     with pytest.raises(ValueError, match="sparse_scope"):
         _make_spark_layout(None, 0, torch.device("cpu"), sparse_scope=scope)
+
+
+@pytest.mark.parametrize("text_len", [4, 0])
+def test_fl2va_default_matches_target_video(monkeypatch, text_len):
+    from comfy.ldm.minimax.model import PackedLayout
+
+    # FL2VA stores multi-frame guidance as "cond" and audio as "cond_audio".
+    keyframes = [
+        {"resolved_frame_index": 0, "latent": torch.empty(1, 24, 2, 4, 6),
+         "audio_latent": torch.empty(1, 32, 2, 3)},
+        {"resolved_frame_index": 8, "latent": torch.empty(1, 24, 1, 4, 6)},
+    ]
+    layout = PackedLayout(text_len, 3, 4, 6, 5, keyframes=keyframes)
+    device = torch.device("cpu")
+    target = _make_spark_layout(layout, layout.seq_len, device, "target-video")
+
+    def unexpected_transfer(*args, **kwargs):
+        pytest.fail("FL2VA should move only the target slice of position_ids")
+
+    monkeypatch.setattr(layout.position_ids, "to", unexpected_transfer)
+    for kwargs in ({}, {"sparse_scope": "joint-video"}):
+        state = _RunState.create(8, 0.2, 0.2, **kwargs)
+        assert state.sparse_scope == "joint-video"
+        packed = state.spark_layout(layout, layout.seq_len, device)
+        assert packed.grid == target.grid == (3, 2, 3)
+        assert packed.sequence_length == target.sequence_length == layout.seq_len
+        assert packed.video_tokens == target.video_tokens == 18
+        assert packed.video_start == target.video_start == layout.seq_len - 18
+        assert torch.equal(packed.video_positions, target.video_positions)
+        assert torch.equal(packed.permutation, target.permutation)
+        assert torch.equal(packed.inverse_permutation, target.inverse_permutation)
+
+
+@pytest.mark.parametrize("segments", [
+    [(0, 0, "cond"), (0, 4, "video")],
+    [(0, 2, "text"), (2, 2, "video")],
+    [(0, 2, "text"), (1, 4, "video")],
+    [(0, 1, "text"), (2, 4, "video")],
+])
+def test_joint_video_rejects_invalid_segments(segments):
+    layout = SimpleNamespace(segments=segments, position_ids=torch.zeros(4, 3))
+    with pytest.raises(RuntimeError, match="non-contiguous segment table"):
+        _make_spark_layout(layout, 4, torch.device("cpu"))
 
 
 def test_ref2va_12fps_480p_layout_matches_validated_diffusers_shape():

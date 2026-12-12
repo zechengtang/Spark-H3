@@ -45,7 +45,8 @@
 > **[Read the v0.2.0 release notes](https://github.com/zechengtang/Spark-H3/releases/tag/comfyui-v0.2.0)**
 
 > [!TIP]
-> We recommend setting `sparse_scope` to `joint-video`: it preserves the original behavior for FL2VA and significantly reduces the extra computation introduced by reference videos in Ref2VA. The next release will set `joint-video` as the default for `sparse_scope`.
+> The current source defaults to `sparse_scope=joint-video` for new Spark nodes and API calls that omit this option. The v0.2.0 packages still default to `target-video`. Existing workflows keep their saved choice.
+> Both options use the same target-only layout for FL2VA. For Ref2VA with a reference video, we recommend `joint-video` to reduce the extra attention work.
 > **[Definition and explanation of `sparse_scope`](docs/sparse_scope.en.md)**
 
 > **VPack v0.1.0:** A separate ComfyUI plugin that compresses reference
