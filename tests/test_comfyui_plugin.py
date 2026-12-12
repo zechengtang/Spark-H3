@@ -1325,7 +1325,10 @@ def test_kj_low_vram_block_keeps_attention_owned_by_kjnodes(monkeypatch):
 
 
 @pytest.mark.parametrize("chunk_path", ["none", "chunked"])
-def test_sol_node_delegates_to_comfyui_official_patch(monkeypatch, chunk_path):
+@pytest.mark.parametrize("requires_spark_attn", [False, True])
+def test_sol_node_delegates_to_comfyui_official_patch(
+    monkeypatch, chunk_path, requires_spark_attn,
+):
     model = _FakePatcher(MiniMaxH3Model())
     model.model_options = {"transformer_options": {}}
     captured = {}
@@ -1336,6 +1339,7 @@ def test_sol_node_delegates_to_comfyui_official_patch(monkeypatch, chunk_path):
     override = object()
 
     def official(model_arg, **kwargs):
+        assert "spark_attn" not in kwargs
         captured.update(kwargs)
         patched = model_arg.clone()
         patched.model_options["transformer_options"].update({
@@ -1347,9 +1351,15 @@ def test_sol_node_delegates_to_comfyui_official_patch(monkeypatch, chunk_path):
         })
         return patched
 
+    def official_with_spark_attn(model_arg, *, spark_attn, **kwargs):
+        assert spark_attn is False
+        return official(model_arg, **kwargs)
+
     comfy_extras = ModuleType("comfy_extras")
     official_module = ModuleType("comfy_extras.nodes_sparse_attention")
-    official_module.apply_block_sparse_attention = official
+    official_module.apply_block_sparse_attention = (
+        official_with_spark_attn if requires_spark_attn else official
+    )
     comfy_extras.nodes_sparse_attention = official_module
     monkeypatch.setitem(sys.modules, "comfy_extras", comfy_extras)
     monkeypatch.setitem(sys.modules, "comfy_extras.nodes_sparse_attention", official_module)

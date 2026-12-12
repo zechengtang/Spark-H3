@@ -8,6 +8,7 @@ original order afterwards.
 """
 from __future__ import annotations
 
+import inspect
 import logging
 import json
 import math
@@ -55,6 +56,11 @@ class _Unsupported(RuntimeError):
 
 class _Incompatible(_Unsupported):
     pass
+
+
+def _comfy_spark_attn_kwargs(factory):
+    """Keep ComfyUI's own Spark mode off on versions that expose it."""
+    return {"spark_attn": False} if "spark_attn" in inspect.signature(factory).parameters else {}
 
 
 def _dense_attention_override(backend: str):
@@ -1238,6 +1244,7 @@ class MiniMaxH3SparkAttentionSM120:
             sink_conditioning="exact_kv_and_rows",
             extra_tokens=0,
             verbose=True,
+            **_comfy_spark_attn_kwargs(SparseAttnPatch),
         )
         dense_attention_override = _dense_attention_override(str(dense_backend))
         activation_log = _ActivationLog()
@@ -1385,6 +1392,7 @@ class MiniMaxH3SolAttentionSM120(MiniMaxH3SparkAttentionSM120):
             sink_conditioning="exact_kv_and_rows",
             extra_tokens=0,
             verbose=True,
+            **_comfy_spark_attn_kwargs(apply_block_sparse_attention),
         )
         if chunk_path == "none":
             # The official override already calls sol_attn on materialized QKV.
@@ -1471,6 +1479,7 @@ class MiniMaxH3BSAAllExactScheduled:
             sigma_start=float("inf"), sigma_end=-float("inf"),
             min_tokens=0, dense_blocks=set(), sink_conditioning="off",
             extra_tokens=0, verbose=True, all_exact=True,
+            **_comfy_spark_attn_kwargs(SparseAttnPatch),
         )
         state = {"evaluation_index": -1, "previous_sigma": None}
         patched = model.clone()
