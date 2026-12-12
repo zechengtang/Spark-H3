@@ -20,6 +20,10 @@ from pathlib import Path
 if __package__:
     from .package_manager import install_command, wheel_command
 else:
+    # Windows embeddable Python can omit the script directory under ._pth isolation.
+    _script_dir = str(Path(__file__).resolve().parent)
+    if not sys.path or sys.path[0] != _script_dir:
+        sys.path.insert(0, _script_dir)
     from package_manager import install_command, wheel_command
 
 KITCHEN_SOURCE = "https://github.com/Comfy-Org/comfy-kitchen.git"

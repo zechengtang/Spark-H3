@@ -14,11 +14,14 @@ import urllib.request
 import zipfile
 from importlib import metadata
 from pathlib import Path
-from packaging.version import InvalidVersion, Version
 
 if __package__:
     from .package_manager import install_command
 else:
+    # Windows embeddable Python can omit the script directory under ._pth isolation.
+    _script_dir = str(Path(__file__).resolve().parent)
+    if not sys.path or sys.path[0] != _script_dir:
+        sys.path.insert(0, _script_dir)
     from package_manager import install_command
 
 SUPPORTED_KITCHEN_IMPLEMENTATIONS = ("0.2.37", "0.2.39")
@@ -173,6 +176,9 @@ def _is_legacy_spark_kitchen(version: str | None) -> bool:
     """Return whether ``comfy-kitchen`` is an old Spark-H3 replacement wheel."""
     if version is None:
         return False
+    # The installer may start before its requirements have been installed.
+    from packaging.version import InvalidVersion, Version
+
     try:
         local = Version(version).local
     except InvalidVersion:
@@ -274,6 +280,8 @@ def _restore_legacy_kitchen() -> bool:
     if not _is_legacy_spark_kitchen(installed):
         return False
     assert installed is not None
+    from packaging.version import InvalidVersion, Version
+
     try:
         base = str(Version(installed).public)
     except InvalidVersion as error:
