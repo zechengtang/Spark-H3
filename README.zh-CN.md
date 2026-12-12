@@ -30,9 +30,12 @@
 
 </div>
 
-> 🎉 **Spark-H3 v0.2.1 正式发布！**（2026 年 12 月 12 日）
+> [!IMPORTANT]
+> **Spark-H3 v0.2.1 正式发布！**（2026 年 12 月 12 日）
 >
-> 感谢 ComfyUI 团队在 [ComfyUI 0.48.0](https://github.com/Comfy-Org/ComfyUI/releases/tag/v0.48.0) 中正式集成 Spark-Attn！特别感谢 [Kijai](https://github.com/Comfy-Org/ComfyUI/pull/17988) 为此次集成和分块显存优化所做的贡献。在 **Model Sparse Attention** 节点中将 `method` 设为 `spark-attn` 即可使用。
+> 感谢 ComfyUI 团队在 [ComfyUI 0.48.0](https://github.com/Comfy-Org/ComfyUI/releases/tag/v0.48.0) 中正式集成 Spark-Attn！特别感谢 [Kijai](https://github.com/Comfy-Org/ComfyUI/pull/17988) 为此次集成和分块显存优化所做的贡献。 🎉
+>
+> 在 **Model Sparse Attention** 节点中将 `method` 设为 `spark-attn` 即可使用。
 >
 > 如果你使用 Spark-H3 独立节点，可[**升级至 v0.2.1**](https://github.com/zechengtang/Spark-H3/releases/tag/comfyui-v0.2.1) 解决 ComfyUI 0.48.x 下缺少 `spark_attn` 参数的报错。新版还将 `sparse_scope` 的默认值调整为 `joint-video`，并修复了与 HyperFlow-H3(-Flash) 的兼容性问题。
 

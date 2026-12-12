@@ -30,9 +30,12 @@
 
 </div>
 
-> 🎉 **Spark-H3 v0.2.1 is out!** (December 12, 2026)
+> [!IMPORTANT]
+> **Spark-H3 v0.2.1 is out!** (December 12, 2026)
 >
-> Thank you to the ComfyUI team for bringing Spark-Attn to [ComfyUI 0.48.0](https://github.com/Comfy-Org/ComfyUI/releases/tag/v0.48.0)! Special thanks to [Kijai](https://github.com/Comfy-Org/ComfyUI/pull/17988) for integrating Spark-Attn and reducing peak VRAM usage with chunked computation. To use it, set `method` to `spark-attn` in the **Model Sparse Attention** node.
+> Thank you to the ComfyUI team for bringing Spark-Attn to [ComfyUI 0.48.0](https://github.com/Comfy-Org/ComfyUI/releases/tag/v0.48.0)! Special thanks to [Kijai](https://github.com/Comfy-Org/ComfyUI/pull/17988) for integrating Spark-Attn and reducing peak VRAM usage with chunked computation. 🎉
+>
+> To use it, set `method` to `spark-attn` in the **Model Sparse Attention** node.
 >
 > If you use the standalone Spark-H3 nodes, **[download v0.2.1](https://github.com/zechengtang/Spark-H3/releases/tag/comfyui-v0.2.1)** to fix the missing `spark_attn` argument error in ComfyUI 0.48.x. This release also sets the default `sparse_scope` to `joint-video` and fixes a compatibility issue with HyperFlow-H3(-Flash).
 
