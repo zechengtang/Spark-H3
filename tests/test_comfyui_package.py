@@ -417,6 +417,53 @@ def test_registry_package_routes_kitchen_wheels_to_releases(tmp_path):
         )
 
 
+@pytest.mark.parametrize("distribution", ("standalone", "registry"))
+@pytest.mark.parametrize("isolated", (False, True), ids=("normal", "isolated"))
+@pytest.mark.parametrize("script", ("install.py", "kernel_builder.py"))
+def test_packaged_scripts_run_outside_package(tmp_path, distribution, isolated, script):
+    builder = _load(
+        "spark_package_script_entrypoints", ROOT / "tools/build_comfyui_package.py"
+    )
+    if distribution == "registry":
+        package = builder.assemble_registry(tmp_path / "build", version="0.1.0")
+        archive = builder.make_registry_zip(package, tmp_path, version="0.1.0")
+    else:
+        package = builder.assemble(
+            tmp_path / "build",
+            version="0.1.0",
+            publisher_id="test",
+            architecture="sm86",
+            platform_tag="windows-x86_64",
+        )
+        archive = builder.make_zip(
+            package,
+            tmp_path,
+            version="0.1.0",
+            architecture="sm86",
+            platform_tag="windows-x86_64",
+        )
+    unpacked = tmp_path / "portable install 中文"
+    with zipfile.ZipFile(archive) as bundle:
+        bundle.extractall(unpacked)
+    package = unpacked if distribution == "registry" else unpacked / builder.PACKAGE_NAME
+
+    # -I reproduces the missing script directory in Windows embeddable Python.
+    # Run the real CLI from outside the package, without adding it to sys.path.
+    command = [sys.executable]
+    if isolated:
+        command.append("-I")
+    command.extend((str((package / script).relative_to(tmp_path)), "--help"))
+    result = subprocess.run(
+        command,
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "--kitchen-implementation" in result.stdout
+
+
 def test_installer_routes_release_archive_to_matching_kitchen_wheel(tmp_path, monkeypatch):
     installer = _load("spark_comfyui_installer_release_archive", ROOT / "comfyui/install.py")
     from packaging.tags import sys_tags
