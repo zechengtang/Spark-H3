@@ -33,7 +33,7 @@
 > [!IMPORTANT]
 > **Spark-H3 v0.2.1 正式发布！**（2026 年 12 月 12 日）
 >
-> 感谢 ComfyUI 团队在 [ComfyUI 0.48.0](https://github.com/Comfy-Org/ComfyUI/releases/tag/v0.48.0) 中正式集成 Spark-Attn！特别感谢 [Kijai](https://github.com/Comfy-Org/ComfyUI/pull/17988) 为此次集成和分块显存优化所做的贡献。 🎉
+> 非常感谢 ComfyUI 团队在 [ComfyUI 0.48.0](https://github.com/Comfy-Org/ComfyUI/releases/tag/v0.48.0) 中正式集成 Spark-Attn！🎉 特别感谢 [Kijai](https://github.com/Comfy-Org/ComfyUI/pull/17988) 为集成 Spark-Attn、提升计算效率和降低显存占用所做的贡献。
 >
 > 在 **Model Sparse Attention** 节点中将 `method` 设为 `spark-attn` 即可使用。
 >
