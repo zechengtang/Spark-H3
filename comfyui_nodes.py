@@ -46,8 +46,8 @@ _DENSE_ATTENTION_FUNCTIONS = {
     "sage": "sage",
 }
 _SPARK_MODES = ("fidelity", "speed", "custom", "dense")
-_SPARSE_SCOPES = ("joint-video", "target-video")
 _DEFAULT_SPARSE_SCOPE = "joint-video"
+_SPARSE_SCOPES = (_DEFAULT_SPARSE_SCOPE, "target-video")
 
 
 class _Unsupported(RuntimeError):
@@ -290,15 +290,24 @@ def _make_ref_target_spark_layout(
     if not segments:
         raise _Incompatible("minimax_h3_layout does not publish a segment table")
     normalized = []
+    next_start = 0
     for index, segment in enumerate(segments):
         if not isinstance(segment, (tuple, list)) or len(segment) != 3:
             raise _Incompatible("minimax_h3_layout has an invalid segment table")
         start, stop, kind = int(segment[0]), int(segment[1]), str(segment[2])
-        if start < 0 or stop <= start or (index and start != normalized[-1][1]):
+        # ComfyUI's PackedLayout always includes the leading text span.
+        empty_text = index == 0 and kind == "text" and start == stop == 0
+        if start != next_start or (stop <= start and not empty_text):
             raise _Incompatible("minimax_h3_layout has a non-contiguous segment table")
         normalized.append((start, stop, kind))
-    if normalized[0][0] != 0 or normalized[-1][1] != sequence_length:
+        next_start = stop
+    if next_start != sequence_length:
         raise _Incompatible("minimax_h3_layout segment table does not cover the sequence")
+
+    reference_segments = [segment for segment in normalized if segment[2] == "ref_img"]
+    if not reference_segments:
+        # FL2VA keyframes use "cond". Move only the target positions to the device.
+        return _make_target_spark_layout(layout, sequence_length, device)
 
     target_segments = [segment for segment in normalized if segment[2] == "video"]
     if len(target_segments) != 1:
@@ -308,16 +317,13 @@ def _make_ref_target_spark_layout(
         raise _Incompatible("minimax_h3_layout.position_ids has an unexpected shape")
     position_ids = position_ids.to(device=device)
 
-    reference_segments = [segment for segment in normalized if segment[2] == "ref_img"]
     reference_video_segments = [
         segment
         for segment in reference_segments
         if position_ids[segment[0]:segment[1], 0].unique().numel() > 1
     ]
     if not reference_video_segments:
-        # With only static reference images (or no visual reference),
-        # joint-video must remain identical to target-only, including the
-        # direct-output optimization.
+        # Static reference images also keep the target-only direct-output path.
         return _make_target_spark_layout(layout, sequence_length, device)
 
     sparse_segments = (*reference_video_segments, target_segments[0])

@@ -45,7 +45,8 @@
 > **[查看 v0.2.0 发布说明](https://github.com/zechengtang/Spark-H3/releases/tag/comfyui-v0.2.0)**
 
 > [!TIP]
-> 我们建议将 `sparse_scope` 设置为 `joint-video`：在 FL2VA 任务上保持原有行为，在 Ref2VA 任务上能显著降低参考视频带来的额外计算开销。下个版本将把 `sparse_scope` 的默认值调整为 `joint-video`。
+> 当前源码中新建的 Spark 节点和省略该参数的 API 调用默认使用 `sparse_scope=joint-video`。v0.2.0 安装包仍默认使用 `target-video`。已有工作流会保留保存的选项。
+> FL2VA 下两种设置都只稀疏目标视频。使用参考视频的 Ref2VA 工作流建议选择 `joint-video`，以减少参考视频带来的额外计算。
 > **[`sparse_scope` 的定义和解释](docs/sparse_scope.md)**
 
 > **VPack v0.1.0：** 独立的 ComfyUI 插件，用于压缩 Ref2VA 任务中的参考视频；
