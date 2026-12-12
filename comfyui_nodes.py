@@ -200,6 +200,26 @@ def _spark_mode_is_dense(mode: str) -> bool:
     return mode == "dense"
 
 
+def _h3_blocks(model, node_name):
+    diffusion_model = model.get_model_object("diffusion_model")
+    blocks = getattr(diffusion_model, "blocks", None)
+    name = type(diffusion_model).__name__
+    if name == "HyperFlowModel":
+        # HyperFlow-H3 overrides the time embedding but keeps the native H3 blocks.
+        # Other H3 subclasses, such as MiniMaxH3ImageModel, use different layouts.
+        from comfy.ldm.minimax.model import MiniMaxH3Model
+
+        supported = isinstance(diffusion_model, MiniMaxH3Model)
+    else:
+        supported = name == "MiniMaxH3Model"
+    if not supported or blocks is None:
+        raise TypeError(
+            f"{node_name} expects ComfyUI's native MiniMaxH3Model or its "
+            "HyperFlowModel subclass with blocks"
+        )
+    return blocks
+
+
 def _target_video_span(layout, sequence_length: int) -> tuple[int, int]:
     segments = getattr(layout, "segments", ())
     spans = [(int(start), int(stop)) for start, stop, kind in segments if kind == "video"]
@@ -1190,10 +1210,7 @@ class MiniMaxH3SparkAttentionSM120:
             raise ValueError("chunk_path must be 'none' or 'drop_k'")
         if _spark_mode_is_dense(str(mode)):
             return (model,)
-        diffusion_model = model.get_model_object("diffusion_model")
-        blocks = getattr(diffusion_model, "blocks", None)
-        if diffusion_model.__class__.__name__ != "MiniMaxH3Model" or blocks is None:
-            raise TypeError("Spark-H3 expects ComfyUI's native MiniMaxH3Model")
+        blocks = _h3_blocks(model, "Spark-H3")
 
         import comfy.patcher_extension
         from comfy_extras.nodes_sparse_attention import SparseAttnPatch
@@ -1352,10 +1369,7 @@ class MiniMaxH3SolAttentionSM120(MiniMaxH3SparkAttentionSM120):
             raise ValueError("Sol chunk_path must be 'none' or 'chunked'")
         if _spark_mode_is_dense(str(mode)):
             return (model,)
-        diffusion_model = model.get_model_object("diffusion_model")
-        blocks = getattr(diffusion_model, "blocks", None)
-        if diffusion_model.__class__.__name__ != "MiniMaxH3Model" or blocks is None:
-            raise TypeError("Spark-H3 Sol expects ComfyUI's native MiniMaxH3Model")
+        blocks = _h3_blocks(model, "Spark-H3 Sol")
 
         from comfy_extras.nodes_sparse_attention import apply_block_sparse_attention
 

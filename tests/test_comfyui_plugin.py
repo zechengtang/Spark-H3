@@ -1069,6 +1069,65 @@ class _FakePatcher:
         self.callbacks.append((call_type, key, callback))
 
 
+class HyperFlowModel(MiniMaxH3Model):
+    pass
+
+
+@pytest.mark.parametrize("node_class", [
+    MiniMaxH3SparkAttentionSM86, MiniMaxH3SparkAttentionSM89,
+    MiniMaxH3SparkAttentionSM120, MiniMaxH3SolAttentionSM120,
+])
+def test_hyperflow_h3_model_check(monkeypatch, node_class):
+    comfy = ModuleType("comfy")
+    comfy.patcher_extension = SimpleNamespace(CallbacksMP=SimpleNamespace(ON_CLEANUP="cleanup"))
+    monkeypatch.setitem(sys.modules, "comfy", comfy)
+    monkeypatch.setitem(sys.modules, "comfy.patcher_extension", comfy.patcher_extension)
+    minimax = SimpleNamespace(MiniMaxH3Model=MiniMaxH3Model)
+    monkeypatch.setitem(sys.modules, "comfy.ldm.minimax.model", minimax)
+
+    def official(model, **kwargs):
+        patched = model.clone()
+        patched.model_options["transformer_options"]["sol"] = True
+        return patched
+
+    sparse = SimpleNamespace(
+        SparseAttnPatch=lambda **kwargs: SimpleNamespace(**kwargs),
+        apply_block_sparse_attention=official,
+    )
+    monkeypatch.setitem(sys.modules, "comfy_extras", ModuleType("comfy_extras"))
+    monkeypatch.setitem(sys.modules, "comfy_extras.nodes_sparse_attention", sparse)
+
+    is_sol = node_class is MiniMaxH3SolAttentionSM120
+    kwargs = {"tau": 1.0} if is_sol else {"topk_ratio": 0.2}
+
+    def patch(diffusion):
+        model = _FakePatcher(diffusion)
+        (patched,) = node_class().patch(
+            model, "fidelity", 6, "warmup_steps", 0.2, 1,
+            dense_layers=0, min_tokens=4096, strict=True, **kwargs,
+        )
+        assert patched is not model
+        assert patched.diffusion_model is diffusion
+        return patched
+
+    diffusion = HyperFlowModel()
+    patched = patch(diffusion)
+    assert type(diffusion) is HyperFlowModel
+    if is_sol:
+        assert patched.model_options["transformer_options"]["sol"]
+    else:
+        assert len(patched.block_patches) == len(diffusion.blocks)
+
+    # A matching name alone, a different H3 variant, or missing blocks is insufficient.
+    impostor = type("HyperFlowModel", (), {"blocks": diffusion.blocks})()
+    image_model = type("MiniMaxH3ImageModel", (MiniMaxH3Model,), {})()
+    missing_blocks = HyperFlowModel()
+    del missing_blocks.blocks
+    for unsupported in (impostor, image_model, missing_blocks):
+        with pytest.raises(TypeError, match="MiniMaxH3Model"):
+            patch(unsupported)
+
+
 def test_spark_node_uses_comfyui_native_block_patches_and_cleanup():
     model = _FakePatcher(MiniMaxH3Model())
     (patched,) = MiniMaxH3SparkAttentionSM120().patch(
