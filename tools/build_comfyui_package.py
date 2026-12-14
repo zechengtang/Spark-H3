@@ -278,7 +278,8 @@ def assemble_registry(
     for architecture, spark_node in PACKAGE_SPARK_NODES.items():
         for name in WORKFLOWS:
             source = REPOSITORY_ROOT / "workflows" / name
-            workflow = json.loads(source.read_text(encoding="utf-8"))
+            text = source.read_text(encoding="utf-8")
+            workflow = json.loads(text.replace("on an SM120 GPU", f"on an {architecture.upper()} GPU"))
             for node in workflow.get("nodes", ()):
                 if node.get("type") != PACKAGE_SPARK_NODE:
                     continue
@@ -286,6 +287,12 @@ def assemble_registry(
                 properties = node.setdefault("properties", {})
                 properties["cnr_id"] = PACKAGE_CNR_ID
                 properties["ver"] = version
+                properties["Node name for S&R"] = spark_node
+                # Keep positional widgets in sync with the saved named settings.
+                named = node["widgets_values_named"]
+                node["widgets_values"] = [
+                    named[item["name"]] for item in node["inputs"] if item["name"] != "model"
+                ]
             destination = workflows / f"{Path(name).stem}_{architecture}.json"
             destination.write_text(
                 json.dumps(workflow, ensure_ascii=False, indent=2) + "\n",

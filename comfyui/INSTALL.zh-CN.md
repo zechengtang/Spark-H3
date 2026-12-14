@@ -4,20 +4,19 @@
 
 ## 支持范围
 
-- ComfyUI 0.38.x–0.40.x 或 0.42.x–0.47.x，且已包含原生 MiniMax-H3 支持。
+- ComfyUI 0.38.x–0.40.x 或 0.42.x–0.48.x，且已包含原生 MiniMax-H3 支持。
 - Linux 或 Windows x86_64。
-- Python 3.12+、支持 CUDA 的 PyTorch（`torch.version.cuda >= 13.0`），以及支持 CUDA BF16 的 NVIDIA GPU。安装器不检查 PyTorch 版本号。
+- CPython 3.12+、`packaging>=24`、支持 CUDA 的 PyTorch（`torch.version.cuda >= 13.0`），以及支持 CUDA BF16 的 NVIDIA GPU。安装器不检查 PyTorch 版本号。
 - SM86：GeForce RTX 30 系。
 - SM89：GeForce RTX 40 系。
 - SM120：GeForce RTX 50 系及 RTX PRO 5000/6000 Blackwell。
 
 安装包**不包含** ComfyUI、MiniMax-H3 模型权重、LoRA 或第三方工作流节点。
 
-新版安装包内含对应平台和架构的 `spark-h3-kitchen 0.2.37`、`0.2.39`
-wheel。它使用独立的 `spark_h3_kitchen` 命名空间，不覆盖 ComfyUI 官方
-`comfy-kitchen`。默认选择 0.2.37 实现，也可显式选择 0.2.39；该选择与宿主环境中
-官方 `comfy-kitchen` 的版本无关。选择安装包时以 ZIP 内的
-`spark_h3_build.json` 和 `wheelhouse/` 为准。
+v0.2.1 复用 v0.2.0 的预编译 wheel。六个安装包都内置默认的 `spark-h3-kitchen 0.2.37`。
+除 Windows SM89 外，其余五个安装包还内置 0.2.39。独立后端使用 `spark_h3_kitchen`
+命名空间，不覆盖 ComfyUI 官方的 `comfy-kitchen`。具体文件见包内的
+`spark_h3_build.json` 和 `wheelhouse/`。
 
 通过 Comfy Registry 安装时，Registry 包不附带 wheel。ComfyUI Manager 会执行
 包内的 `install.py`，由安装器依据独立实现版本、系统、GPU 架构和 CUDA 版本，
@@ -31,14 +30,14 @@ wheel。它使用独立的 `spark_h3_kitchen` 命名空间，不覆盖 ComfyUI �
 
 请同时按照操作系统和 GPU 架构选择安装包：
 
-| GPU | 架构 | 平台 | 0.2.0 安装包 |
+| GPU | 架构 | 平台 | 0.2.1 安装包 |
 | --- | --- | --- | --- |
-| GeForce RTX 30 系 | SM86 | Linux | `ComfyUI-Spark-H3-0.2.0-linux-x86_64-sm86-cu130.zip` |
-| GeForce RTX 40 系 | SM89 | Linux | `ComfyUI-Spark-H3-0.2.0-linux-x86_64-sm89-cu130.zip` |
-| GeForce RTX 50 系、RTX PRO 5000/6000 Blackwell | SM120 | Linux | `ComfyUI-Spark-H3-0.2.0-linux-x86_64-sm120-cu130.zip` |
-| GeForce RTX 30 系 | SM86 | Windows | `ComfyUI-Spark-H3-0.2.0-windows-x86_64-sm86-cu130.zip` |
-| GeForce RTX 40 系 | SM89 | Windows | `ComfyUI-Spark-H3-0.2.0-windows-x86_64-sm89-cu130.zip` |
-| GeForce RTX 50 系、RTX PRO 5000/6000 Blackwell | SM120 | Windows | `ComfyUI-Spark-H3-0.2.0-windows-x86_64-sm120-cu130.zip` |
+| GeForce RTX 30 系 | SM86 | Linux | `ComfyUI-Spark-H3-0.2.1-linux-x86_64-sm86-cu130.zip` |
+| GeForce RTX 40 系 | SM89 | Linux | `ComfyUI-Spark-H3-0.2.1-linux-x86_64-sm89-cu130.zip` |
+| GeForce RTX 50 系、RTX PRO 5000/6000 Blackwell | SM120 | Linux | `ComfyUI-Spark-H3-0.2.1-linux-x86_64-sm120-cu130.zip` |
+| GeForce RTX 30 系 | SM86 | Windows | `ComfyUI-Spark-H3-0.2.1-windows-x86_64-sm86-cu130.zip` |
+| GeForce RTX 40 系 | SM89 | Windows | `ComfyUI-Spark-H3-0.2.1-windows-x86_64-sm89-cu130.zip` |
+| GeForce RTX 50 系、RTX PRO 5000/6000 Blackwell | SM120 | Windows | `ComfyUI-Spark-H3-0.2.1-windows-x86_64-sm120-cu130.zip` |
 
 正式发布安装时，文件名中的以下部分必须与本机环境一致：
 
@@ -119,11 +118,8 @@ custom_nodes/ComfyUI-Spark-H3/ComfyUI-Spark-H3/install.py
 2. 将安装包内 `workflows` 目录中的 JSON 拖入 ComfyUI 画布。
 3. 按工作流说明另行准备模型、LoRA 和可选第三方节点。
 
-每份安装包均内置 0.2.37 和 0.2.39 两个 Spark 实现族的对应 wheel。为降低普通用户
-的选择成本，所有支持的 ComfyUI 版本默认安装独立的 0.2.37 实现；这不会替换或降级
-ComfyUI 自带的官方 `comfy-kitchen`。高级用户仍可通过
-`--kitchen-implementation 0.2.39` 显式选择 0.2.39 实现。安装器不会根据宿主
-`comfy-kitchen` 版本限制这项选择；官方包由 ComfyUI 自己管理。
+各版本的 ComfyUI 默认都使用独立的 0.2.37 实现。若安装包中包含 0.2.39，
+可通过 `--kitchen-implementation 0.2.39` 显式选择。
 
 从 Spark-H3 v0.1.5 或更早版本升级时，安装器会检测旧版以
 `0.2.x+spark.h3...` 形式覆盖安装的 `comfy-kitchen`。检测到后，它会先使用
@@ -149,8 +145,9 @@ Spark 本地版本标记已经消失，再继续安装独立的 `spark-h3-kitche
 
 ### 推荐初始设置
 
-第一次使用时建议保持：
+第一次使用时建议保持以下设置。
 
+- `sparse_scope=joint-video` 是新节点的默认值。旧工作流中已保存的 `target-video` 选项会保留。
 - `mode=fidelity`：前 20% 的采样调用使用 dense attention，之后使用 Spark，在保真度和速度之间取得平衡。
 - `topk_mode=topk_ratio`、`topk_ratio=0.2`：精确计算约 20% 的候选视频块。
 - `dense_backend=inherit`：不注入新的 attention override，原样沿用模型、上游节点或
@@ -217,7 +214,7 @@ Windows 便携版可以运行：
 - ZIP 是否与 Linux 或 Windows 匹配。
 - `sm86`、`sm89` 或 `sm120` 是否与 GPU 匹配。
 - 文件名是否包含 `cu130`。
-- ComfyUI 是否为 0.38.x–0.40.x 或 0.42.x–0.47.x 的受支持版本。
+- ComfyUI 是否为 0.38.x–0.40.x 或 0.42.x–0.48.x 的受支持版本。
 - 安装命令是否使用了 ComfyUI 自己的 Python。
 
 安装器会先检查 ZIP 内的 wheel，再查找匹配的 Release wheel。若不希望在找不到 wheel 时自动尝试源码构建，可添加：
@@ -256,8 +253,7 @@ Windows 用户请把前面的 Python 路径替换为当前 ComfyUI 实际使用�
 
 ### 手动指定独立实现
 
-所有支持的 ComfyUI 版本默认使用独立的 0.2.37 实现，无需增加参数。要改用
-0.2.39 实现，可使用：
+所有支持的 ComfyUI 版本默认使用独立的 0.2.37 实现，无需增加参数。如果包内有 0.2.39 wheel，可用以下命令切换到该实现。
 
 ```bash
 /path/to/ComfyUI/.venv/bin/python \
@@ -306,7 +302,7 @@ CUDA 13.0 源码构建目标为：SM86 使用 `86`，SM89 使用 `89`，SM120 �
 
 ## 发布包与后端身份说明
 
-- 每个正式 ZIP 同时支持 ComfyUI 0.38.x–0.40.x 和 0.42.x–0.47.x。
+- 每个正式 ZIP 同时支持 ComfyUI 0.38.x–0.40.x 和 0.42.x–0.48.x。
 - ZIP 文件名和包内 `spark_h3_build.json` 会记录目标平台。
 - Linux 包只接受 `linux_x86_64` 或兼容的 manylinux wheel；Windows 包只接受 `win_amd64` wheel。
 - 正式后端身份分别为 `+spark.h3.sm86.cu130.1`、`+spark.h3.sm89.cu130.1` 和 `+spark.h3.sm120.cu130.1`。

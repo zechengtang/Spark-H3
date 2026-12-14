@@ -101,7 +101,7 @@ def test_standalone_package_is_small_complete_and_importable(tmp_path):
     assert "Operating System :: POSIX :: Linux" not in metadata["project"]["classifiers"]
     assert metadata["tool"]["comfy"]["PublisherId"] == "test-publisher"
     assert metadata["tool"]["comfy"]["requires-comfyui"] == (
-        ">=0.38.0,<0.45.0,!=0.41.*"
+        ">=0.38.0,<0.49.0,!=0.41.*"
     )
 
     assert {
@@ -370,6 +370,7 @@ def test_registry_package_routes_kitchen_wheels_to_releases(tmp_path):
     assert metadata["project"]["version"] == "0.1.3"
     assert metadata["project"]["requires-python"] == ">=3.12"
     assert metadata["tool"]["comfy"]["PublisherId"] == "zechengtang"
+    assert metadata["tool"]["comfy"]["requires-comfyui"] == ">=0.38.0,<0.49.0,!=0.41.*"
     assert not (package / "wheelhouse").exists()
     identity = json.loads((package / "spark_h3_build.json").read_text())
     assert identity["distribution"] == "registry"
@@ -387,11 +388,14 @@ def test_registry_package_routes_kitchen_wheels_to_releases(tmp_path):
     workflow_nodes = set()
     for workflow_path in workflows:
         workflow = json.loads(workflow_path.read_text(encoding="utf-8"))
-        workflow_nodes.update(
-            node["type"]
-            for node in workflow["nodes"]
+        spark, = [
+            node for node in workflow["nodes"]
             if node.get("type", "").startswith("MiniMaxH3SparkAttention")
-        )
+        ]
+        workflow_nodes.add(spark["type"])
+        assert spark["properties"]["Node name for S&R"] == spark["type"]
+        fields = [item["name"] for item in spark["inputs"] if item["name"] != "model"]
+        assert dict(zip(fields, spark["widgets_values"], strict=True)) == spark["widgets_values_named"]
     assert workflow_nodes == {
         "MiniMaxH3SparkAttentionSM86",
         "MiniMaxH3SparkAttentionSM89",

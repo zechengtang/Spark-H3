@@ -1,4 +1,4 @@
-# ComfyUI Spark-H3
+# ComfyUI Spark-H3 v0.2.1
 
 Independent ComfyUI custom nodes for running Spark block-sparse attention with
 ComfyUI's native MiniMax-H3 model.
@@ -25,14 +25,14 @@ comfy-kitchen 0.2.37 backend and is also supported.
 
 ## Supported configuration
 
-- ComfyUI 0.38.x-0.40.x or 0.42.x-0.44.x with native MiniMax-H3 support
+- ComfyUI 0.38.x-0.40.x or 0.42.x-0.48.x with native MiniMax-H3 support
 - NVIDIA SM86 (GeForce RTX 30 series), SM89 (GeForce RTX 40 series), or SM120 GPU (GeForce RTX 50 series and
   RTX PRO 5000/6000 Blackwell)
 - PyTorch CUDA 13.0 and CUDA BF16 execution
-- Linux x86_64 or Windows x86_64; the Windows CUDA 13.0 builds have been
-  validated on their target platforms
+- Linux x86_64 or Windows x86_64
+- CPython 3.12+ for the bundled wheels, with `packaging>=24` installed
 
-**Supported ComfyUI releases: 0.38.x-0.40.x and 0.42.x-0.44.x.** The installer selects an
+**Supported ComfyUI releases: 0.38.x-0.40.x and 0.42.x-0.48.x.** The installer selects an
 isolated `spark-h3-kitchen` implementation independently of the official
 `comfy-kitchen` dependency in the ComfyUI environment. It does not replace or
 modify that dependency.
@@ -63,14 +63,10 @@ This release provides the following architecture-specific archives:
 | SM120 (GeForce RTX 50 series; RTX PRO 5000/6000 Blackwell) | 13.0 | `ComfyUI-Spark-H3-<version>-windows-x86_64-sm120-cu130.zip` |
 | SM89 (GeForce RTX 40 series) | 13.0 | `ComfyUI-Spark-H3-<version>-windows-x86_64-sm89-cu130.zip` |
 
-Select by both GPU architecture and operating system. Release archives contain
-matching independent 0.2.37 and 0.2.39 implementation wheels for
-their operating system and GPU architecture. All supported ComfyUI versions
-default to the isolated 0.2.37 implementation, including ComfyUI 0.42.x and
-later. This does not replace or downgrade ComfyUI's official `comfy-kitchen`
-package. Advanced users can explicitly select the 0.2.39 implementation with
-`--kitchen-implementation 0.2.39`. The host package version does not constrain
-this choice.
+Choose the archive for your operating system and GPU architecture. Spark-H3
+v0.2.1 reuses the prebuilt v0.2.0 wheels. All six archives include the default
+`spark-h3-kitchen` 0.2.37 wheel. All except Windows SM89 also include the
+optional 0.2.39 wheel. These packages keep ComfyUI's own `comfy-kitchen` intact.
 
 When upgrading from Spark-H3 v0.1.5 or earlier, the installer detects a legacy
 `comfy-kitchen` replacement whose version contains `+spark.h3...`. It first
@@ -89,9 +85,7 @@ packaged cu130 wheel and checks the native entry point after installation.
 The archive and its `spark_h3_build.json` also encode the target platform.
 Linux packages accept `linux_x86_64` or compatible manylinux wheel tags;
 Windows packages accept only `win_amd64`. A package built for the other OS is
-rejected before backend installation. The Windows CUDA 13.0 packages have been
-validated independently on SM89 and SM120 hardware.
-The Linux SM86 CUDA 13.0 package has been validated on an RTX 3090.
+rejected before backend installation.
 
 Do not mix the architecture-specific backend versions or CUDA archives.
 
@@ -130,8 +124,8 @@ attention after installation.
 A successful install does not establish full workflow or performance
 compatibility on the newer runtime.
 
-All supported versions use the 0.2.37 Spark implementation by default. To use
-the alternative 0.2.39 implementation, pass:
+All supported versions use the 0.2.37 Spark implementation by default. If your archive
+includes the 0.2.39 wheel, you can select it with the following command.
 
 ```bash
 /path/to/ComfyUI/.venv/bin/python ComfyUI-Spark-H3/install.py \
@@ -160,7 +154,7 @@ setting.
 ## Repository independence and offline boundary
 
 Each release ZIP contains the architecture/CUDA wheel combination named in the
-table above, with wheels compatible with ComfyUI 0.38.x-0.40.x and 0.42.x-0.44.x. On Linux
+table above, with wheels compatible with ComfyUI 0.38.x-0.40.x and 0.42.x-0.48.x. On Linux
 or Windows x86_64 with CPython 3.12+ it does not clone or import code from the MiniMax-H3, Spark-H3,
 Diffusers, `comfy-aimdo`, or `comfy-kitchen` repositories. It reuses the
 PyTorch, Triton, CUDA integration, and native MiniMax-H3 implementation already
@@ -201,14 +195,10 @@ or compiling only the producer does not enable `drop_k`.
 Spark defaults to legacy midpoint directions, FP32 global anchors, exact
 key-block budgets, query-granularity tails, and `q_reuse_k` reblocking.
 
-The current source defaults to `sparse_scope=joint-video` for new nodes and
-calls that omit the parameter. This default change will ship in the next
-release. The dropdown retains `target-video` as a working target-only option.
-Existing workflows and API calls preserve saved or explicitly requested
-`target-video` choices. For Ref2VA workflows saved with `target-video`, manually switch
-to `joint-video` and save.
-Released v0.2.0 packages still default to `target-video`, so select
-`joint-video` manually for reference-video Ref2VA workflows.
+Spark-H3 v0.2.1 defaults to `sparse_scope=joint-video` for new nodes and
+calls that omit the parameter. Existing workflows and API calls keep explicit
+`target-video` settings. To enable joint sparsity for a saved Ref2VA workflow,
+select `joint-video` and save the workflow.
 
 The optional `sparse_scope=target-video` setting keeps reference videos exact
 and sparsifies only the target video. For Ref2VA, `sparse_scope=joint-video` places multi-timestep `ref_img`
