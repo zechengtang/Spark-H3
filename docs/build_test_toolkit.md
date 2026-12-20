@@ -1,12 +1,13 @@
-# Spark-H3 编译与验证 Kit
+# Spark-H3 Linux 与 Windows 编译和验证工具包
 
-本工具分两步：仓库中的生成器制作独立 kit；目标机器使用 kit 编译
-`spark-h3-kitchen` wheel、验证 Spark-H3，并打包安装用发布 ZIP。**每份 kit
-只对应一个操作系统和一个 GPU 架构**。生成后，目标机器不需要本仓库的完整源码。
+[生成器](../tools/build_spark_release_toolkit.py)从仓库制作独立工具包。每份工具包
+对应一个操作系统和一个 GPU 架构。目标机器解压后即可编译、验证并打包，
+无需克隆整个仓库。只想安装节点的用户请看[安装指南](../comfyui/INSTALL.zh-CN.md)。
 
-## 1. 在仓库中生成 kit
+## 1. 在仓库中生成工具包
 
-在 Spark-H3 仓库根目录运行：
+在 Spark-H3 仓库根目录执行。示例使用项目的 Registry 发布者 ID，其他发布者
+应换成自己的 ID。
 
 ```bash
 python tools/build_spark_release_toolkit.py \
@@ -15,45 +16,44 @@ python tools/build_spark_release_toolkit.py \
   --publisher-id zechengtang
 ```
 
-`--platform` 可选 `linux`、`windows`；`--architecture` 可选 `sm86`、
-`sm89`、`sm120`。将两项改成目标机器的系统与 GPU 架构。生成器默认使用
-`windows`，建议每次显式填写。它输出目录和同名 ZIP，例如
-`dist/spark-release-toolkit-linux-sm120-cu130/` 及 `.zip`。可用 `--output`
-指定位置；已有目标目录时，只有显式加 `--force` 才会覆盖。已有匹配
-wheel 可用 `--wheel /path/to/wheel.whl` 加入 kit。
+- `--platform` 可选 `linux` 或 `windows`（默认）。例如 Windows RTX 3090
+  使用 `--platform windows --architecture sm86`。可选架构为 `sm86`、`sm89`、`sm120`。
+- 默认生成 `dist/spark-release-toolkit-linux-sm120-cu130/` 和同名 ZIP。
+  `--output` 指定目标目录。`--force` 会删除并重建已有目录。
+- 可重复添加 `--wheel /path/to/wheel.whl`。生成器检查文件名中的实现版本、
+  平台、架构和 CUDA 标签。目标机器仍需验证实际的二进制文件。
 
-生成器读取当前仓库的节点源码、工作流、补丁和工具模板，因此**修改生成器
-或模板后，必须重新生成 kit**；旧的 `dist/` 文件不会自动变化。kit 的
-`release.json` 记录完整平台标签（如 `linux-x86_64`）、架构、版本和
-CUDA 标签。命令行只使用简短的 `linux`／`windows`。
+将整个工具包 ZIP 解压到目标机器，进入其中的同名目录。核对 `release.json`
+中的节点版本、完整平台标签（如 `linux-x86_64`）、架构和 CUDA 标签。
+更改节点源码、工作流、补丁或工具模板后须重新生成工具包。
 
-## 2. 将完整 kit ZIP 送到目标机器
+## 2. 准备目标机器
 
-在目标机器解压生成的 `spark-release-toolkit-*.zip`，进入其中的同名
-目录。它包含 `ComfyUI-Spark-H3/` 节点源码和补丁、`build`／`validate`
-入口、`bundle.py`、验证工作流和 `wheelhouse/`。**不要把最后生成的安装用
-发布 ZIP 当作编译验证 kit**：安装用 ZIP 不含这套验证入口。
+| 步骤 | 环境 |
+| --- | --- |
+| 编译和验证 | 对应架构的 NVIDIA GPU、ComfyUI 的 Python、PyTorch 2.12.x（CUDA 13.0）、Triton 3.7.x（Windows 使用 `triton-windows`） |
+| 从源码编译 | CUDA Toolkit 13.0、Git、上游源码及子模块的网络访问，Linux 使用 `g++`，Windows 使用 Visual Studio 2022 x64 开发者环境的 `cl` |
+| wheel 审计 | `cuobjdump`。验证已有 wheel 可跳过编译，无需 `nvcc` |
+| 完整视频验证 | 支持的 ComfyUI、`requests`、`websocket-client`、`ffprobe`、支持 `drawtext` 和 `libx264` 的 `ffmpeg`，以及[工具包 README](../tools/spark_release_toolkit/README.md) 中的模型 |
 
-目标机器还需准备：匹配架构的 NVIDIA GPU、CUDA 13.0 工具链、
-ComfyUI 及其 Python 环境、torch 2.12.x、兼容的 Triton 3.7.x、
-`git` 和网络访问。编译脚本会从上游下载固定版本的 `comfy-kitchen`
-及其子模块，使用 kit 内的补丁编译。Linux 还需 `g++`；Windows 需
-Visual Studio 2022 x64 开发者环境中的 `cl` 和 `triton-windows`。
-完整视频验证还需要 `ffprobe`、ComfyUI 模型权重及 Python 包
-`requests`、`websocket-client`。模型文件名列在 kit 的 `README.md`。
+预检会检查规划源码哈希、关键模块的 Triton 导入、GPU 架构和 Triton JIT。
+编译时还核对 PyTorch 识别的 CUDA Toolkit 与 `PATH` 中的 `nvcc`，
+并固定使用 13.0 工具链。`nvidia-smi` 显示的驱动支持上限可以高于 13.0。
+
+**完整验证的范围比节点的兼容范围窄。** Spark-H3 0.2.1 支持 ComfyUI
+0.38.x–0.40.x 和 0.42.x–0.48.x。工具包 `full` 模式读取 `comfyui_version.py`，
+目前只接受 0.38.x–0.40.x 和 0.42.x–0.44.x。`audit` 模式不检查 ComfyUI 版本。
 
 ## 3. 编译与验证
 
-使用 **ComfyUI 的同一个 Python** 执行编译和验证。kit 的构建、验证
-必须在其目标操作系统上运行；生成 kit 的机器可以是另一系统。
+以下命令使用同一个 ComfyUI Python。已有匹配 wheel 时，可把它放入
+`wheelhouse/` 并略过编译。`full` 已包含 `audit`，无需重复运行。
+只检查 wheel 时将模式改为 `audit`。Windows 在两种模式下都需传入 `-ComfyUIRoot`。
 
 ### Linux
 
-在解压后的 kit 目录：
-
 ```bash
 ./build.sh --python /path/to/comfyui/bin/python
-./validate.sh --python /path/to/comfyui/bin/python --mode audit
 ./validate.sh --python /path/to/comfyui/bin/python \
   --comfyui-root /path/to/ComfyUI --mode full
 /path/to/comfyui/bin/python bundle.py
@@ -61,48 +61,67 @@ Visual Studio 2022 x64 开发者环境中的 `cl` 和 `triton-windows`。
 
 ### Windows
 
-在 Visual Studio x64 开发者 PowerShell 中，进入解压后的 kit 目录：
+在 Visual Studio x64 开发者 PowerShell 中运行。
 
 ```powershell
-./build.ps1 -Python C:\path\to\python.exe
-./validate.ps1 -Python C:\path\to\python.exe -ComfyUIRoot C:\path\to\ComfyUI -Mode audit
-./validate.ps1 -Python C:\path\to\python.exe -ComfyUIRoot C:\path\to\ComfyUI -Mode full
-& C:\path\to\python.exe ./bundle.py
+.\build.ps1 -Python C:\path\to\python.exe
+.\validate.ps1 -Python C:\path\to\python.exe -ComfyUIRoot C:\path\to\ComfyUI -Mode full
+& C:\path\to\python.exe .\bundle.py
 ```
 
-`audit` 校验 wheel 平台、GPU 架构、原生 `spark_attn` 和基本执行，并
-生成 `results-audit/wheel-validation.json`；`bundle.py` 要求该报告
-通过且 wheel 的 SHA-256 未变化。`full` 运行 Dense、Fidelity、Speed
-LightX2V 测试；`compatibility` 是较短的同形状兼容性检查。已有匹配
-wheel 时，可放入 `wheelhouse/`，跳过编译，仍需执行验证。仅需一个独立实现时，
-Linux 编译可加 `--kitchen-implementation 0.2.37`，Windows 编译可加
-`-KitchenImplementation 0.2.37`。
+### 参数与测速口径
 
-当前验证范围是 ComfyUI 0.38.x–0.40.x 和 0.42.x–0.44.x；所有环境默认验证
-独立的 0.2.37 实现，也可显式选择 0.2.39。验证和 wheel 选择不读取宿主官方
-`comfy-kitchen` 版本。更换 ComfyUI、独立实现、CUDA 或验证工作流时，应先更新
-仓库里的工具源码和模板，再重新生成 kit。
+| Linux | Windows | 用途 |
+| --- | --- | --- |
+| `--kitchen-implementation` | `-KitchenImplementation` | 编译默认生成 0.2.37 和 0.2.39 两个独立实现。完整测速默认选 0.2.37，可在编译和验证时指定同一实现 |
+| `--steps` | `-Steps` | 同时修改采样器和 Spark 节点步数，默认 8 |
+| `--lora-name` | `-LoraName` | 选择 `models/loras/` 中的 `.safetensors` 文件名 |
+| `--results` | `-Results` | 指定结果目录，默认 `results-full/` 或 `results-audit/` |
+| `--port` | `-Port` | ComfyUI 测试端口，默认 8628 |
 
-## 4. 输出与边界
+`audit` 检查 `wheelhouse/` 中每个 wheel 的平台、cubin 架构、原生符号和
+`spark_attn` 执行结果。独立的 `spark-h3-kitchen` 与 ComfyUI 自带的
+`comfy-kitchen` 分开安装，选择实现时无需匹配宿主的 Kitchen 版本。
 
-编译好的 wheel 存放在 `wheelhouse/`；验证记录存放在
-`results-audit/`、`results-full/` 或 `results-compatibility/`；
-`bundle.py` 输出 `release/ComfyUI-Spark-H3-<platform>-<arch>-cu130.zip`
-及同名 JSON 校验报告。此发布 ZIP 用于安装，完整 kit ZIP 用于继续
-编译和验证。
+`full` 默认使用 LightX2V v1.0 768p 8-step LoRA 和 VDN selected prompt 06。
+三组测试共用一个 ComfyUI 进程，默认启动参数为 `--reserve-vram 1.5`，
+可通过 `SPARK_EXTRA_COMFY_ARGS` 替换。每组正式测速前有一次同尺寸短预热。
 
-仓库测试可运行：
+| 8 步测试 | Dense | Fidelity | Speed |
+| --- | --- | --- | --- |
+| 不计时的短预热步数 | 1 | 3 | 1 |
+| 正式采样中的 `warmup_steps` | 0 | 2 | 0 |
+
+Fidelity 正式采样的 dense 步数按总步数的 20% 向上取整，例如 4 步时为 1。
+比较加速比时保持步数和 LoRA 一致。控制台的 `SPEEDUP_VS_DENSE` 和
+`speedup_report.json` 使用正式采样器耗时。`summary.json` 中的
+`comparison_video` 记录 `outputs/dense_fidelity_speed_side_by_side.mp4`
+的路径、SHA-256 和媒体属性，画面从左至右为 Dense、Fidelity、Speed。
+
+## 4. 核对报告与发行包
+
+`bundle.py` 优先读取 `results-full/wheel-validation.json`，该文件不存在时
+读取 `results-audit/wheel-validation.json`。使用自定义结果目录或需明确
+选择某次审计时，传入 `--audit-report`。例如在 Windows 上可执行以下命令。
+
+```powershell
+.\validate.ps1 -Python C:\path\to\python.exe -ComfyUIRoot C:\path\to\ComfyUI -Mode full -Steps 8 -LoraName minimax_h3_fl2v_turbo_8step_v1.0_768p_comfyui_bf16.safetensors -Results .\results-full-8step
+& C:\path\to\python.exe .\bundle.py --audit-report .\results-full-8step\wheel-validation.json
+```
+
+打包器要求审计通过，且 wheel 的平台、架构、文件名及 SHA-256 与报告一致。
+它只检查 wheel 审计结果，完整视频测试的结果需另行确认。默认生成
+`release/ComfyUI-Spark-H3-<linux或windows>-<架构>-cu130.zip` 及同名 JSON 校验报告。
+这是供用户安装的 ZIP，不含工具包的验证入口。
+
+用于 [Registry 后端下载](comfy_registry_release.md) 的 GitHub Release 资产还需带版本号和
+完整平台标签。按 `release.json` 中的实际信息使用 `--output` 指定文件名。
+例如 0.2.1 的 Linux SM120 工具包可在验证后运行以下命令。
 
 ```bash
-python -m pytest -q tests/test_spark_release_toolkit.py
+/path/to/comfyui/bin/python bundle.py \
+  --output release/ComfyUI-Spark-H3-0.2.1-linux-x86_64-sm120-cu130.zip
 ```
 
-该测试检查 kit 生成、平台选择和归档组装；实际 CUDA 编译与 GPU
-推理结果须在目标机器上执行上述编译和验证命令取得。
-
-使用 uv 开发环境时，也可在仓库根目录运行：
-
-```bash
-uv run --locked --extra test python -m pytest -q \
-  tests/test_spark_release_toolkit.py
-```
+在仓库根目录运行 `python -m pytest -q tests/test_spark_release_toolkit.py`
+可检查生成器、平台选择和归档组装。实际 CUDA 编译和 GPU 推理须在目标机器验证。

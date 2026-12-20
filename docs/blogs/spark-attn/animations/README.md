@@ -23,7 +23,7 @@ preferences on load, and pauses while the visualization is off-screen.
 Rebuild both generated pages with:
 
 ```bash
-python docs/blogs/landmark_tree_v2/animations/build.py
+python docs/blogs/spark-attn/animations/build.py
 ```
 
 The blog preview explicitly serves these two files under `/animations/`.

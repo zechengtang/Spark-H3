@@ -9,7 +9,7 @@
   <a href="https://zechengtang.github.io/Spark-H3/"><img src="https://img.shields.io/badge/Blog-Spark--H3-f97316?style=flat-square" alt="Spark-H3 技术博客"></a>
   <a href="https://arxiv.org/abs/2611.24256"><img src="https://img.shields.io/badge/arXiv-2611.24256-b31b1b?style=flat-square" alt="arXiv:2611.24256"></a>
   <a href="https://huggingface.co/Aazeus/Spark-H3"><img src="https://img.shields.io/badge/%F0%9F%A4%97_Hugging_Face-Spark--H3-ffc107?style=flat-square" alt="Spark-H3 Hugging Face 页面"></a>
-  <a href="comfyui/README.md"><img src="https://img.shields.io/badge/ComfyUI-Spark_Node-f97316?style=flat-square" alt="Spark-H3 ComfyUI 节点"></a>
+  <a href="comfyui/README.zh-CN.md"><img src="https://img.shields.io/badge/ComfyUI-Spark_Node-f97316?style=flat-square" alt="Spark-H3 ComfyUI 节点"></a>
   <a href="#special-thanks"><img src="https://img.shields.io/badge/Special_Thanks-Community_Contributors-e11d48?style=flat-square" alt="特别感谢社区贡献者"></a>
   <a href="h3_sparse_attention/README.md"><img src="https://img.shields.io/badge/Docs-Usage_%26_Configuration-2563eb?style=flat-square" alt="使用与配置指南"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-15803d?style=flat-square" alt="Apache 2.0 许可证"></a>
@@ -109,9 +109,9 @@ with install_h3_spark_attn(
 
 ## 🧩 ComfyUI 安装
 
-Spark-H3 v0.2.0 为 ComfyUI 0.38.x–0.40.x 和 0.42.x–0.47.x 提供独立节点。其独立的 `spark-h3-kitchen` 后端与 ComfyUI 官方 `comfy-kitchen` 并存，不再替换官方包。提供 Linux 和 Windows x86_64 的 SM86、SM89、SM120 安装包。请选择与操作系统和 GPU 架构匹配的 CUDA 13.0 安装包。发布包不包含 ComfyUI 和模型权重。
+独立节点支持 ComfyUI **0.38.x–0.40.x** 和 **0.42.x–0.48.x**。[下载 Spark-H3 v0.2.1](https://github.com/zechengtang/Spark-H3/releases/tag/comfyui-v0.2.1) 时，请按系统（Linux 或 Windows x86_64）和 GPU 架构（SM86、SM89 或 SM120）选择对应的 CUDA 13.0 安装包。独立后端 `spark-h3-kitchen` 与 ComfyUI 官方的 `comfy-kitchen` 并存。ComfyUI 和模型权重需另行安装。
 
-安装方法及示例工作流请参阅 [ComfyUI 指南](comfyui/README.md) 或 [中文安装指南](comfyui/INSTALL.zh-CN.md)。
+关闭 ComfyUI，将安装包解压到 `ComfyUI/custom_nodes/`。用 ComfyUI 的 Python 运行 `ComfyUI/custom_nodes/ComfyUI-Spark-H3/install.py`，再重启 ComfyUI。详见[中文安装指南](comfyui/INSTALL.zh-CN.md)和[示例工作流](comfyui/README.zh-CN.md)。
 
 如需压缩 Ref2VA 任务中的参考视频，可另行安装独立插件 **[VPack v0.1.0](https://github.com/zechengtang/VPack)**。
 
@@ -152,11 +152,7 @@ Diffusers 与 ComfyUI 是两条独立的实现路线。下面分开记录两者�
 | v0.1.4 | 2026-10-15 | ✅ 已发布 | 新增 ComfyUI 0.40.x 支持、面向 Ref2VA 的 `sparse_scope`、可配置 `producer_chunk` 及 Ref2VA 节点内提示 | [发布说明](https://github.com/zechengtang/Spark-H3/releases/tag/comfyui-v0.1.4) |
 | v0.1.5 | 2026-10-19 | ✅ 已发布 | 通过 comfy-kitchen 0.2.39 新增 ComfyUI 0.42.x 支持；发布 Linux 和 Windows 的 SM86/SM89/SM120 安装包，每包也内置适配 ComfyUI 0.38.x–0.40.x 的 wheel | [发布说明](https://github.com/zechengtang/Spark-H3/releases/tag/comfyui-v0.1.5) |
 | v0.2.0 | 2026-11-06 | ✅ 已发布 | 通过独立后端解耦 Spark-H3 与 ComfyUI 官方 `comfy-kitchen` 依赖；支持 ComfyUI 0.38.x–0.40.x 和 0.42.x–0.47.x；推荐使用速度和稳定性经过更充分测试的默认 0.2.37 后端 | [发布说明](https://github.com/zechengtang/Spark-H3/releases/tag/comfyui-v0.2.0) |
-
-v0.2.0 正式版的 Linux 和 Windows x86_64 SM86/SM89/SM120 安装包支持 ComfyUI 0.38.x–0.40.x 和 0.42.x–0.47.x。
-工作流请参阅 [ComfyUI 指南](comfyui/README.md)，
-安装包详情请参阅[安装指南](comfyui/standalone/README.md)。参考视频压缩由独立的
-[VPack](https://github.com/zechengtang/VPack) 提供。
+| v0.2.1 | 2026-12-12 | ✅ 已发布 | 新增 ComfyUI 0.48.x 和 HyperFlow H3 Flash 支持，将默认稀疏范围调整为 `joint-video`，修复 ComfyUI Windows 便携版安装问题。沿用 v0.2.0 的预编译 CUDA wheel。 | [发布说明](https://github.com/zechengtang/Spark-H3/releases/tag/comfyui-v0.2.1) |
 
 ## 🤝 致谢
 

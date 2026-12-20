@@ -26,7 +26,7 @@ inference: false
 
 [Technical Blog](https://zechengtang.github.io/Spark-H3/) ·
 [GitHub](https://github.com/zechengtang/Spark-H3) ·
-[ComfyUI](comfyui/README.md) ·
+[ComfyUI](https://github.com/zechengtang/Spark-H3/blob/main/comfyui/README.md) ·
 [Documentation](h3_sparse_attention/README.md) ·
 [Base Model](https://huggingface.co/MiniMaxAI/MiniMax-H3)
 
@@ -60,9 +60,9 @@ community LoRAs.
 - **23.30 dB PSNR** at 10% attention density, compared with **20.36 dB** for
   Sol-H3 under the same evaluation protocol.
 - Spark-H3's Diffusers integration implements dedicated backends for NVIDIA
-  **SM80**, **SM89**, and **SM120** GPUs.
-- Native ComfyUI nodes are implemented for **SM89** and **SM120**, with
-  prebuilt Linux x86_64 release packages available for both architectures.
+  **SM80**, **SM86**, **SM89**, and **SM120** GPUs.
+- The [standalone ComfyUI nodes](#comfyui) ship with prebuilt CUDA 13.0
+  wheels for **SM86**, **SM89**, and **SM120** on Linux and Windows x86_64.
 - Thanks to ComfyUI's optimized MiniMax-H3 execution stack, Spark-H3 reaches
   up to **3.15× DiT speedup** for 14.4-second, 1344×768 generation using the
   20% attention-density Speed profile.
@@ -309,10 +309,14 @@ details, see the [Spark-H3 documentation](h3_sparse_attention/README.md).
 
 ## ComfyUI
 
-Spark-H3 provides released Linux ComfyUI nodes for NVIDIA SM89 and SM120 GPUs,
-along with example workflows. Follow the
-[ComfyUI installation guide](comfyui/README.md), then start with one of the
-workflows under [`workflows/`](workflows/).
+[Download Spark-H3 v0.2.1](https://github.com/zechengtang/Spark-H3/releases/tag/comfyui-v0.2.1)
+for ComfyUI **0.38.x–0.40.x** or **0.42.x–0.48.x**. Select the CUDA 13.0 ZIP
+for your platform (Linux or Windows x86_64) and GPU (SM86, SM89, or SM120).
+The standalone nodes use an isolated `spark-h3-kitchen` backend alongside
+ComfyUI's official `comfy-kitchen`.
+
+Follow the [ComfyUI guide](https://github.com/zechengtang/Spark-H3/blob/main/comfyui/README.md)
+to install the nodes and try one of the bundled example workflows.
 
 ## License
 

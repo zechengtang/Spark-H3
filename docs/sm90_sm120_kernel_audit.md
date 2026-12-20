@@ -1,5 +1,9 @@
 # SM90 / SM120 fused attention audit
 
+> **Archived experiment.** These measurements apply to the research kernels
+> and hardware described below. For the supported ComfyUI GPUs, see the
+> [installation guide](../comfyui/README.md).
+
 The comparison concerns the H20 `packed` external-route path. Both candidate mainloop changes were measured with fixed packed routes and precomputed summaries. The KC change is now the default SM90 packed path; the log-mass experiment was removed after showing a small regression.
 
 | Priority | Finding | Evidence | Outcome |

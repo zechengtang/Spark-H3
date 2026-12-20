@@ -33,6 +33,8 @@ Q -> KV
 - **dense**：精确计算。
 - **sparse**：采用稀疏选择或近似计算。
 
+<a name="ref2va-任务加速解决方案"></a>
+
 ## Ref2VA
 
 ### 1. `sparse_scope=target-video`

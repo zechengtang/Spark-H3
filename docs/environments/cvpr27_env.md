@@ -1,5 +1,9 @@
 # cvpr27_env — isolated H20 / SM90 environment (2026-10-22)
 
+> **Archived research environment.** Use the [package snapshot](cvpr27_env_packages.txt)
+> to reproduce the H20 experiments. For ComfyUI installation, follow the
+> [current guide](../../comfyui/README.md).
+
 This records the shared, isolated environment that passed the local Sol and
 Spark SM90 operator suite. The earlier KC A/B benchmark used the same core
 PyTorch/CUDA versions in the original local venv. MiniMax-H3 124-frame latent

@@ -1,6 +1,8 @@
 # Spark split 两方案本地端到端基准（SM120，2026-11-01）
 
-> **已撤回（2026-11-01）**：本文 LightX2V 5s/10s 数据仍有效，但 SelfLift 8 工作流数据无效。旧 runner 没有用 Spark 替换高分辨率 Sol 路径；其所谓“完整高分辨率 Spark”失败实验还错误地在 223,677-token 高清阶段先执行了两次 dense warm-up。该失败不能用于判断 chunked Spark 的高清能力。请勿引用本文 SelfLift 表格或其结论；修正后的全链路 Spark 重跑完成后将由新报告替代。
+> **历史实验 · SelfLift 结果已撤回（2026-11-01）**
+>
+> 仅 LightX2V 5s/10s 数据仍有效。旧测试脚本未用 Spark 替换高分辨率 Sol 路径，且在 223,677-token 阶段错误地执行了两次 dense warm-up。请勿引用 SelfLift 的 8 个工作流结果，也不要据此判断分块 Spark 的高清能力。当前使用方法见[分块指南](spark_chunked.md)。
 
 ## 结论
 
@@ -11,8 +13,6 @@
 - 16 个 SelfLift 输出视频的帧数、分辨率、帧率和音轨校验。
 
 受控的 LightX2V 结果最清晰：`resident_k` 比 `feature_replay` 慢约 0.70%–1.59%，但峰值显存少 126–142 MiB（0.25%–0.31%）。差距很小，目前没有证据表明 `resident_k` 在此卡和参数下具有性能优势；如果优先速度，选择 `feature_replay`，如果非常在意最后约 0.1 GiB 显存，可选择 `resident_k`。
-
-SelfLift 的高分辨率尾段不能直接改为当前 Spark split，详见“兼容性边界”。因此 SelfLift 数字代表“低分辨率主阶段使用待测方案，高分辨率尾段保持原工作流后端”的可运行组合，不应表述成全链路 Spark 对比。其结果受不同模型拓扑、DynamicVRAM 换入换出及尾段后端影响较大，没有显示出跨 8 个工作流稳定的方案优势。
 
 ## 是否重复加载权重
 
@@ -61,6 +61,9 @@ SelfLift 的高分辨率尾段不能直接改为当前 Spark split，详见“�
 
 ## SelfLift：8 个工作流
 
+<details>
+<summary>已撤回的 SelfLift 数据和失败日志，仅供追溯测试问题</summary>
+
 原始工作流均为 15s / 362f。00325、00327、00331、00340、00399 输出 1920×1088；00388、00391、00392 输出 1664×1248。每个正式 case 有 200 次 scheme 调用（50 次 bootstrap、150 次 steady），均无 fallback。
 
 表中 `sampler` 是完整采样节点时间，`low` 是真正切换两方案的低分辨率阶段；`peak` 是完整进程峰值，`low peak` 是低分辨率阶段峰值。单位分别为秒和 MiB。
@@ -88,7 +91,7 @@ SelfLift 的高分辨率尾段不能直接改为当前 Spark split，详见“�
 
 完整峰值显存主要由共同的高分辨率尾段决定，所以两方案差异很小。排除两个模型物化污染 case 后，6 个工作流的完整峰值中位数为 61,334 MiB vs 61,362 MiB；低分辨率阶段峰值中位数为 58,870 MiB vs 58,786 MiB，`resident_k` 低约 84 MiB。
 
-## 兼容性边界与失败证据
+### 当时的失败记录（结论已撤回）
 
 SelfLift 原始 8 个工作流并不使用 Spark：它们使用 KJ BlockSparseAttention/Sol 或普通 attention，并通过高分辨率空间 tile 控制开销。本次尝试了两种更激进的全链路接入：
 
@@ -102,13 +105,15 @@ SelfLift 原始 8 个工作流并不使用 Spark：它们使用 KJ BlockSparseAt
 - `artifacts/spark_split_benchmark_sm120_20261101/failures/spatial_spark_abort.log`
 - `artifacts/spark_split_benchmark_sm120_20261101/failures/fullres_spark_abort.log`
 
-## 输出校验与可复现资料
+### SelfLift 输出校验
 
 16 个 SelfLift MP4 均通过 ffprobe 校验：362 帧、24 fps、分辨率与原工作流一致，并带音轨。
 
 对两方案输出做了封装流 packet hash：00325、00327、00331 的视频流和音频流 hash 一致；00340、00388、00391、00392、00399 不一致。该检查是 encoded packet hash，并非解码帧逐像素检查，因此只能说明前三个输出在该层面一致，不能把后五个描述为端到端 bitwise 等价。
 
-原始结果与运行器：
+</details>
+
+## 原始结果与运行器
 
 - `artifacts/spark_split_benchmark_sm120_20261101/raw/lightx2v_result.json`
 - `artifacts/spark_split_benchmark_sm120_20261101/raw/selflift_result.json`
@@ -116,6 +121,6 @@ SelfLift 原始 8 个工作流并不使用 Spark：它们使用 KJ BlockSparseAt
 - `artifacts/spark_split_benchmark_sm120_20261101/raw/persistent_selflift_runner.py`
 - `artifacts/spark_split_benchmark_sm120_20261101/raw/libproducer_sm120.build.json`
 
-## 建议
+## 当时的 LightX2V 结论
 
-当前默认建议保持 `feature_replay`。它在受控 5s/10s 测试中稳定略快，显存代价仅约 0.13 GiB。`resident_k` 可作为显存边缘场景的备选，但在投入默认路径前，建议增加 ABBA/交叉顺序重复测试，并先修复高分辨率 tile 长度切换的 native 生命周期问题；否则 SelfLift 结果会持续被模型换入换出和公共尾段噪声主导。
+在这次受控 5s/10s 测试中，`feature_replay` 略快，显存代价约为 0.13 GiB。两种方案的差距很小，仍需交叉顺序重复测试。
