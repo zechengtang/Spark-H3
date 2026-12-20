@@ -12,8 +12,7 @@ from pathlib import Path
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
 PACKAGE_NAME = "ComfyUI-Spark-H3"
 PACKAGE_BUILD_IDENTITY = "spark_h3_build.json"
-DEFAULT_VERSION = "0.2.0"
-DEFAULT_BACKEND_RELEASE_TAG = "comfyui-v0.2.0"
+DEFAULT_VERSION = "0.2.1"
 DEFAULT_PUBLISHER_ID = "zechengtang"
 RELEASE_CUDA_TAGS = ("cu130",)
 MINIMUM_CUDA_TAG = 130
@@ -147,11 +146,39 @@ def _isolate_registered_nodes(entrypoint: Path, architecture: str) -> None:
     )
 
 
+def write_workflow(source: Path, destination: Path, *, architecture: str, version: str) -> None:
+    """Keep the Spark node, saved widget values and GPU note consistent."""
+    spark_node = PACKAGE_SPARK_NODES[architecture]
+    text = source.read_text(encoding="utf-8")
+    workflow = json.loads(text.replace("on an SM120 GPU", f"on an {architecture.upper()} GPU"))
+    for node in workflow["nodes"]:
+        if node.get("type") != PACKAGE_SPARK_NODE:
+            continue
+        node["type"] = spark_node
+        properties = node.setdefault("properties", {})
+        properties["cnr_id"] = PACKAGE_CNR_ID
+        properties["ver"] = version
+        properties["Node name for S&R"] = spark_node
+        named = node["widgets_values_named"]
+        node["widgets_values"] = [
+            named[item["name"]] for item in node["inputs"] if item["name"] != "model"
+        ]
+    destination.write_text(
+        json.dumps(workflow, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+
+
+def _backend_release_tag(version: str, override: str | None) -> str:
+    return override or f"comfyui-v{version}"
+
+
 def assemble(
     output_dir: Path,
     *,
     version: str,
     publisher_id: str,
+    backend_release_tag: str | None = None,
     kernel_wheels: tuple[Path, ...] = (),
     architecture: str = "sm120",
     cuda_tag: str = "cu130",
@@ -160,13 +187,11 @@ def assemble(
     """Create and return an unpacked, registry-compatible custom-node tree."""
 
     _validate_platform_tag(platform_tag)
-    try:
-        package_spark_node = PACKAGE_SPARK_NODES[architecture]
-    except KeyError as error:
+    if architecture not in PACKAGE_SPARK_NODES:
         raise ValueError(
             f"unsupported package architecture {architecture!r}; expected one of "
             f"{', '.join(PACKAGE_SPARK_NODES)}"
-        ) from error
+        )
 
     target = output_dir / PACKAGE_NAME
     if target.exists():
@@ -189,21 +214,20 @@ def assemble(
         destination = target / target_name
         destination.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(REPOSITORY_ROOT / source_name, destination)
+    # The standalone README moves up two levels in the distributed package.
+    readme = target / "README.md"
+    text = readme.read_text(encoding="utf-8")
+    readme.write_text(
+        text.replace("](../INSTALL.zh-CN.md)", "](INSTALL.zh-CN.md)")
+        .replace("](../../docs/spark_chunked.md)", "](docs/spark_chunked.md)"),
+        encoding="utf-8",
+    )
     workflows = target / "workflows"
     workflows.mkdir()
     for name in WORKFLOWS:
-        source = REPOSITORY_ROOT / "workflows" / name
-        workflow = json.loads(source.read_text(encoding="utf-8"))
-        for node in workflow.get("nodes", ()):
-            if node.get("type") != "MiniMaxH3SparkAttentionSM120":
-                continue
-            node["type"] = package_spark_node
-            properties = node.setdefault("properties", {})
-            properties["cnr_id"] = PACKAGE_CNR_ID
-            properties["ver"] = version
-        (workflows / name).write_text(
-            json.dumps(workflow, ensure_ascii=False, indent=2) + "\n",
-            encoding="utf-8",
+        write_workflow(
+            REPOSITORY_ROOT / "workflows" / name, workflows / name,
+            architecture=architecture, version=version,
         )
     if kernel_wheels:
         wheelhouse = target / "wheelhouse"
@@ -225,6 +249,7 @@ def assemble(
                 "architecture": architecture,
                 "cuda_tag": cuda_tag,
                 "platform": platform_tag,
+                "backend_release_tag": _backend_release_tag(version, backend_release_tag),
                 "kernel_wheels": sorted(wheel.name for wheel in kernel_wheels),
             },
             indent=2,
@@ -249,7 +274,7 @@ def assemble_registry(
     *,
     version: str,
     publisher_id: str = DEFAULT_PUBLISHER_ID,
-    backend_release_tag: str = DEFAULT_BACKEND_RELEASE_TAG,
+    backend_release_tag: str | None = None,
 ) -> Path:
     """Create one Registry package that routes backend installation to releases."""
 
@@ -275,28 +300,12 @@ def assemble_registry(
     workflows = target / "workflows"
     shutil.rmtree(workflows)
     workflows.mkdir()
-    for architecture, spark_node in PACKAGE_SPARK_NODES.items():
+    for architecture in PACKAGE_SPARK_NODES:
         for name in WORKFLOWS:
-            source = REPOSITORY_ROOT / "workflows" / name
-            text = source.read_text(encoding="utf-8")
-            workflow = json.loads(text.replace("on an SM120 GPU", f"on an {architecture.upper()} GPU"))
-            for node in workflow.get("nodes", ()):
-                if node.get("type") != PACKAGE_SPARK_NODE:
-                    continue
-                node["type"] = spark_node
-                properties = node.setdefault("properties", {})
-                properties["cnr_id"] = PACKAGE_CNR_ID
-                properties["ver"] = version
-                properties["Node name for S&R"] = spark_node
-                # Keep positional widgets in sync with the saved named settings.
-                named = node["widgets_values_named"]
-                node["widgets_values"] = [
-                    named[item["name"]] for item in node["inputs"] if item["name"] != "model"
-                ]
-            destination = workflows / f"{Path(name).stem}_{architecture}.json"
-            destination.write_text(
-                json.dumps(workflow, ensure_ascii=False, indent=2) + "\n",
-                encoding="utf-8",
+            write_workflow(
+                REPOSITORY_ROOT / "workflows" / name,
+                workflows / f"{Path(name).stem}_{architecture}.json",
+                architecture=architecture, version=version,
             )
 
     (target / PACKAGE_BUILD_IDENTITY).write_text(
@@ -308,7 +317,7 @@ def assemble_registry(
                 "platforms": sorted(PACKAGE_PLATFORMS),
                 "kernel_wheels": [],
                 "backend_source": "github-release",
-                "backend_release_tag": backend_release_tag,
+                "backend_release_tag": _backend_release_tag(version, backend_release_tag),
             },
             indent=2,
             sort_keys=True,
@@ -494,8 +503,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "--backend-release-tag",
-        default=DEFAULT_BACKEND_RELEASE_TAG,
-        help="GitHub Release containing the Kitchen wheels used by the Registry package",
+        help="GitHub Release for backend downloads (default: comfyui-v<version>)",
     )
     parser.add_argument(
         "--publisher-id",
@@ -533,6 +541,7 @@ def main(argv: list[str] | None = None) -> int:
             output,
             version=args.version,
             publisher_id=args.publisher_id,
+            backend_release_tag=args.backend_release_tag,
             kernel_wheels=tuple(path.resolve() for path in args.kernel_wheel),
             architecture=args.architecture,
             cuda_tag=args.cuda_tag or "cu130",

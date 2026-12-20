@@ -1,56 +1,61 @@
 # Comfy Registry release
 
-Spark-H3 publishes one cross-platform Registry archive under publisher
-`zechengtang` and node ID `comfyui-spark-h3`. The Registry archive contains the
-node, installer, and workflows, but not architecture-specific backend wheels.
-During installation, the installer downloads the matching platform archive from
-the pinned GitHub Release and extracts an isolated `spark-h3-kitchen` wheel.
-Users therefore need GitHub access during installation unless they provide a
-matching local wheel.
+Spark-H3 publishes one cross-platform archive for
+[`comfyui-spark-h3`](https://registry.comfy.org/nodes/comfyui-spark-h3)
+under publisher `zechengtang`. The node page shows the current review status.
+The Registry archive includes the installer and workflows. If no compatible
+backend is already installed or available locally, the installer looks up the
+pinned GitHub Release and extracts the matching `spark-h3-kitchen` wheel.
+ComfyUI keeps its own `comfy-kitchen` installation.
 
-Registry version `0.2.0` routes backend installation to GitHub Release
-`comfyui-v0.2.0`. It supports ComfyUI 0.38.x-0.40.x and 0.42.x-0.44.x and keeps
-ComfyUI's official `comfy-kitchen` package separate from Spark-H3's isolated
-backend. Older withdrawn Registry version numbers cannot be reused. The
-Registry security review status is visible on the
-[node page](https://registry.comfy.org/nodes/comfyui-spark-h3).
+Registry version `0.2.1` targets [`comfyui-v0.2.1`](https://github.com/zechengtang/Spark-H3/releases/tag/comfyui-v0.2.1).
+It supports ComfyUI 0.38.x–0.40.x and 0.42.x–0.48.x. The Registry package
+requires Python 3.12 or newer. The [metadata template](../comfyui/standalone/pyproject.toml.in)
+contains the node description, including the historical v0.1.3 Linux benchmarks.
 
-The Registry node description is:
+## Build a local preview
 
-> Spark-H3 accelerates ComfyUI's native MiniMax-H3 video generation with
-> adaptive block-sparse attention by grouping similar tokens and correcting
-> tail tokens through reweighting. v0.1.3 Linux benchmarks (LightX2V 768p
-> 8-step, 1344x768, 345 frames, 24 FPS; topk_ratio 20%, warmup_steps 2, dense
-> SDPA): RTX 3090 - Fidelity 2.42x / Speed 4.62x; RTX 4090 - 2.37x / 4.35x;
-> RTX PRO 6000 Blackwell - 2.05x / 3.15x.
-
-## Build locally
-
-Build the Registry candidate and pin it to the matching GitHub Release tag:
+Run this from the repository root to inspect a build for 0.2.1. This command
+does not publish anything.
 
 ```bash
+VERSION=0.2.1
 python tools/build_comfyui_package.py \
   --registry \
-  --version 0.2.0 \
-  --backend-release-tag comfyui-v0.2.0 \
+  --version "$VERSION" \
   --publisher-id zechengtang \
   --output-dir dist/registry
 ```
 
-The preview archive is
-`dist/registry/ComfyUI-Spark-H3-0.2.0-registry.zip`. Before publishing it,
-confirm that the pinned GitHub Release contains all six Linux/Windows and
-SM86/SM89/SM120 platform ZIPs.
+The [builder](../tools/build_comfyui_package.py) derives the backend tag
+`comfyui-v<version>` from the node version. Use `--backend-release-tag` only
+when intentionally selecting a different release. Check the following files
+under `dist/registry/` before preparing a new version.
 
-## Publish
+- `ComfyUI-Spark-H3/pyproject.toml` contains the node ID, version, publisher
+  and ComfyUI compatibility range.
+- `ComfyUI-Spark-H3/spark_h3_build.json` records `backend_release_tag`.
+  For this preview it should read `comfyui-v0.2.1`.
+- `ComfyUI-Spark-H3-0.2.1-registry.zip` contains the package files at its
+  root, with 15 workflows and no bundled wheels.
 
-Create a Registry publishing API key for `@zechengtang`, then save it as the
-GitHub repository secret `REGISTRY_ACCESS_TOKEN`. Run the **Publish Comfy
-Registry package** workflow manually with version `0.2.0`, backend release tag
-`comfyui-v0.2.0`, and the release changelog. It verifies that the six platform
-archives are present, builds the Registry package, runs `comfy node validate`,
-and publishes Registry version 0.2.0.
+## Publish a new version
 
-The workflow is intentionally manual because a Registry version must not be
-published twice. For later releases, update the version and release tag in the
-workflow only after the matching six platform archives are public.
+**Version 0.2.1 has already been submitted.** Use a new, unused version for
+the next submission. A pending review or a withdrawn release does not make
+the version available for reuse.
+
+1. Build a local preview with the new version. Verify that its GitHub Release
+   has all six `cu130` platform archives for `linux-x86_64` and `windows-x86_64`,
+   each with `sm86`, `sm89` and `sm120`. See the [build and validation guide](build_test_toolkit.md)
+   for the asset naming convention.
+2. Configure the repository secret `REGISTRY_ACCESS_TOKEN` with a publishing
+   API key for `zechengtang`.
+3. Run [Publish Comfy Registry package](../.github/workflows/publish-comfy-registry.yml)
+   manually on `main`. Supply the unused version and changelog. Leave the
+   backend tag override empty to use the matching GitHub Release, or enter
+   the same explicit override used for the preview.
+4. The workflow checks the assets, builds and verifies the archive, runs
+   `comfy node validate` and checks that the version is unused before publishing.
+   Check the Registry version record after the run, including after a failed
+   publish attempt, before considering a retry.

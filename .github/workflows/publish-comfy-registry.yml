@@ -12,9 +12,8 @@ on:
         required: true
         type: string
       backend_release_tag:
-        description: GitHub Release containing all six platform packages and isolated backend wheels
-        required: true
-        default: comfyui-v0.2.0
+        description: Optional backend release tag (defaults to comfyui-v followed by the Registry version)
+        required: false
         type: string
 
 permissions:
@@ -26,7 +25,7 @@ jobs:
     runs-on: ubuntu-latest
     env:
       PACKAGE_VERSION: ${{ inputs.version }}
-      BACKEND_RELEASE_TAG: ${{ inputs.backend_release_tag }}
+      BACKEND_RELEASE_TAG: ${{ inputs.backend_release_tag || format('comfyui-v{0}', inputs.version) }}
     steps:
       - name: Check out the release commit
         uses: actions/checkout@v4

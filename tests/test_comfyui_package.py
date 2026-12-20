@@ -5,6 +5,7 @@ import io
 import json
 import math
 import os
+import runpy
 import shutil
 import subprocess
 import sys
@@ -40,6 +41,47 @@ def test_sparse_scope_workflow_loading():
     assert result.returncode == 0, result.stdout + result.stderr
 
 
+def test_source_workflows_match_current_release():
+    builder = _load("workflow_builder", ROOT / "tools/build_comfyui_package.py")
+    paths = sorted((ROOT / "workflows").glob("spark_h3_*.json"))
+    paths.append(ROOT / "tools/spark_release_toolkit/lightx2v_workflow.json")
+    for path in paths:
+        workflow = json.loads(path.read_text(encoding="utf-8"))
+        spark, = [
+            node for node in workflow["nodes"]
+            if node["type"].startswith("MiniMaxH3SparkAttention")
+        ]
+        assert spark["properties"]["ver"] == builder.DEFAULT_VERSION, path
+        fields = [item["name"] for item in spark["inputs"] if item["name"] != "model"]
+        values = dict(zip(fields, spark["widgets_values"], strict=True))
+        assert values == spark["widgets_values_named"], path
+
+
+@pytest.mark.parametrize("isolated", [True, False])
+def test_split_producer_uses_prepared_kitchen_headers(tmp_path, monkeypatch, isolated):
+    script = ROOT / "scripts/build_spark_split.py"
+    modules = ["comfy_kitchen", "spark_h3_kitchen"] if isolated else ["comfy_kitchen"]
+    for module in modules:
+        headers = tmp_path / module / "backends/cuda/sage_attention"
+        headers.mkdir(parents=True)
+        for name in ("sol_layout.cuh", "mma.cuh"):
+            (headers / name).touch()
+    output = tmp_path / "libproducer.so"
+
+    def compile_producer(command, *, check):
+        assert check and command[0] == "nvcc"
+        include = Path(command[command.index("-I") + 1])
+        assert include == tmp_path / modules[-1] / "backends/cuda/sage_attention"
+        output.touch()
+
+    monkeypatch.setattr(subprocess, "run", compile_producer)
+    monkeypatch.setattr(sys, "argv", [
+        str(script), "--kitchen", str(tmp_path), "--output", str(output),
+    ])
+    runpy.run_path(str(script), run_name="__main__")
+    assert output.with_suffix(".build.json").is_file()
+
+
 def test_standalone_package_is_small_complete_and_importable(tmp_path):
     builder = _load("build_comfyui_package", ROOT / "tools/build_comfyui_package.py")
     package = builder.assemble(
@@ -55,6 +97,10 @@ def test_standalone_package_is_small_complete_and_importable(tmp_path):
     assert (package / "scripts/build_spark_split.py").is_file()
     assert (package / "native/spark_split/producer.cu").is_file()
     assert (package / "docs/spark_chunked.md").is_file()
+    readme = (package / "README.md").read_text(encoding="utf-8")
+    for target in ("INSTALL.zh-CN.md", "docs/spark_chunked.md"):
+        assert f"]({target})" in readme
+        assert (package / target).is_file()
     assert (package / "package_manager.py").is_file()
     assert "packaging>=24" in (package / "requirements.txt").read_text()
     mode_widgets = package / "web/spark_mode_widgets.js"
@@ -88,6 +134,7 @@ def test_standalone_package_is_small_complete_and_importable(tmp_path):
     assert (package / "assets/adaln_curve_projection.safetensors").is_file()
     assert json.loads((package / "spark_h3_build.json").read_text()) == {
         "architecture": "sm120",
+        "backend_release_tag": "comfyui-v0.1.7",
         "cuda_tag": "cu130",
         "kernel_wheels": [],
         "platform": "linux-x86_64",
@@ -356,6 +403,28 @@ def test_standalone_zip_has_one_installable_root(tmp_path):
     }.issubset(names)
 
 
+@pytest.mark.parametrize("distribution", ["--registry", "--platform=linux-x86_64"])
+@pytest.mark.parametrize(
+    "args, version, tag",
+    [
+        ([], "0.2.1", "comfyui-v0.2.1"),
+        (["--version", "0.3.0"], "0.3.0", "comfyui-v0.3.0"),
+        (["--version", "0.3.0", "--backend-release-tag", "comfyui-v0.2.1"],
+         "0.3.0", "comfyui-v0.2.1"),
+    ],
+)
+def test_package_cli_selects_matching_backend(tmp_path, distribution, args, version, tag):
+    builder = _load("cli_builder", ROOT / "tools/build_comfyui_package.py")
+    assert builder.main([
+        distribution, "--publisher-id", "test", "--no-zip",
+        "--output-dir", str(tmp_path), *args,
+    ]) == 0
+    package = tmp_path / builder.PACKAGE_NAME
+    assert tomllib.loads((package / "pyproject.toml").read_text())["project"]["version"] == version
+    identity = json.loads((package / "spark_h3_build.json").read_text())
+    assert identity["backend_release_tag"] == tag
+
+
 def test_registry_package_routes_kitchen_wheels_to_releases(tmp_path):
     builder = _load(
         "build_comfyui_registry_package", ROOT / "tools/build_comfyui_package.py"
@@ -378,7 +447,7 @@ def test_registry_package_routes_kitchen_wheels_to_releases(tmp_path):
     assert identity["platforms"] == ["linux-x86_64", "windows-x86_64"]
     assert identity["kernel_wheels"] == []
     assert identity["backend_source"] == "github-release"
-    assert identity["backend_release_tag"] == "comfyui-v0.2.0"
+    assert identity["backend_release_tag"] == "comfyui-v0.1.3"
     assert (package / "package_manager.py").read_bytes() == (
         ROOT / "comfyui/package_manager.py"
     ).read_bytes()
@@ -492,33 +561,34 @@ def test_installer_routes_release_archive_to_matching_kitchen_wheel(tmp_path, mo
     assert installed == [(matching, b"matching-wheel")]
 
 
-def test_registry_installer_uses_pinned_backend_release(
-    tmp_path, monkeypatch, capsys
+@pytest.mark.parametrize("pinned_tag", [None, "comfyui-v0.2.0"])
+def test_installer_uses_matching_or_explicit_backend_release(
+    tmp_path, monkeypatch, capsys, pinned_tag
 ):
     installer = _load("spark_comfyui_installer_registry_route", ROOT / "comfyui/install.py")
     monkeypatch.setattr(installer, "_runtime_platform_tag", lambda: "linux-x86_64")
-    (tmp_path / "spark_h3_build.json").write_text(json.dumps({
-        "distribution": "registry",
-        "architectures": ["sm120"],
-        "platforms": [installer._runtime_platform_tag()],
-        "cuda_tag": "cu130",
-        "kernel_wheels": [],
-        "backend_release_tag": "comfyui-v0.2.0",
-    }), encoding="utf-8")
+    if pinned_tag:
+        (tmp_path / "spark_h3_build.json").write_text(json.dumps({
+            "distribution": "registry",
+            "architectures": ["sm120"],
+            "platforms": [installer._runtime_platform_tag()],
+            "cuda_tag": "cu130",
+            "kernel_wheels": [],
+            "backend_release_tag": pinned_tag,
+        }), encoding="utf-8")
     monkeypatch.setattr(installer, "_node_root", lambda: tmp_path)
     monkeypatch.setattr(installer, "_validate_runtime", lambda **_kwargs: (13, 0))
     monkeypatch.setattr(installer, "_cuda_capability", lambda: (12, 0))
     monkeypatch.setattr(installer, "_backend_available", lambda *_args: False)
     monkeypatch.setattr(installer, "_validate_backend", lambda *_args: None)
     calls = []
-    monkeypatch.setattr(installer, "_runtime_platform_tag", lambda: "linux-x86_64")
     monkeypatch.setattr(installer, "_matching_release_wheel", lambda *args: calls.append(args) or "https://example.invalid/release.zip")
     monkeypatch.setattr(installer, "_install_release_asset", lambda *args: calls.append(args))
     assert installer.main(
         ["--skip-dependencies", "--kitchen-base", "0.2.39"]
     ) == 0
     assert calls == [
-        (installer.RELEASE_API_PREFIX + "comfyui-v0.2.0", "0.2.37", "sm120", "cu130"),
+        (installer.RELEASE_API_PREFIX + (pinned_tag or "comfyui-v0.2.1"), "0.2.37", "sm120", "cu130"),
         ("https://example.invalid/release.zip", "0.2.37", "sm120", "cu130"),
     ]
     assert "--kitchen-base is deprecated and ignored" in capsys.readouterr().err
@@ -686,6 +756,7 @@ def test_sm89_package_rewrites_workflows_and_archive_name(tmp_path):
             if node.get("type") == "MiniMaxH3SparkAttentionSM89"
         )
         assert spark["properties"]["ver"] == "0.1.7"
+        assert spark["properties"]["Node name for S&R"] == spark["type"]
         assert "title" not in spark
     probe = """
 import importlib.util

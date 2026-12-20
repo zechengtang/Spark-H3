@@ -28,21 +28,19 @@ comfy-kitchen 0.2.37 backend and is also supported.
 - ComfyUI 0.38.x-0.40.x or 0.42.x-0.48.x with native MiniMax-H3 support
 - NVIDIA SM86 (GeForce RTX 30 series), SM89 (GeForce RTX 40 series), or SM120 GPU (GeForce RTX 50 series and
   RTX PRO 5000/6000 Blackwell)
-- PyTorch CUDA 13.0 and CUDA BF16 execution
+- PyTorch with CUDA 13.0 or newer and CUDA BF16 execution
 - Linux x86_64 or Windows x86_64
 - CPython 3.12+ for the bundled wheels, with `packaging>=24` installed
 
-**Supported ComfyUI releases: 0.38.x-0.40.x and 0.42.x-0.48.x.** The installer selects an
-isolated `spark-h3-kitchen` implementation independently of the official
-`comfy-kitchen` dependency in the ComfyUI environment. It does not replace or
-modify that dependency.
+The installer selects an isolated `spark-h3-kitchen` implementation.
+ComfyUI keeps its own official `comfy-kitchen` dependency.
 Install or update dependencies with that ComfyUI release's `requirements.txt`.
 
 Model weights are not bundled. Use ComfyUI's native MiniMax-H3 model files.
 
 ## Installation
 
-Chinese instructions: [ComfyUI 中文安装指南](INSTALL.zh-CN.md).
+[ComfyUI 中文安装指南](../INSTALL.zh-CN.md)
 
 The Comfy Registry package contains the node and workflows, without bundled
 backend wheels. When installed through ComfyUI Manager, its `install.py` runs
@@ -184,13 +182,10 @@ official H3 chunked producer, or `none` for native H3 QKV projection followed
 by the official non-chunked Sol attention override. Both retain the official
 schedule and sink policy.
 
-Spark's optional `chunk_path=drop_k` also requires a separately built split
-producer library and a compatible comfy-kitchen Spark native core. The package
-includes the producer source and build script; see [build instructions](docs/spark_chunked.md).
-The v0.1.5 prebuilt wheels lack `_C.spark_attn_chunked_core`. Rebuild Kitchen
-with the current bundled patch and install that wheel before building the
-producer; the build instructions cover both steps. Installing the old wheel
-or compiling only the producer does not enable `drop_k`.
+Spark's optional `chunk_path=drop_k` requires a separately built split producer
+and the `_C.spark_attn_chunked_core` entry point in `spark_h3_kitchen`.
+See the [build instructions](../../docs/spark_chunked.md) for the matching
+source, backend and producer. The default `chunk_path=none` needs no producer.
 
 Spark defaults to legacy midpoint directions, FP32 global anchors, exact
 key-block budgets, query-granularity tails, and `q_reuse_k` reblocking.

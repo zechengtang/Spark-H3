@@ -2505,7 +2505,7 @@
       "properties": {
         "Node name for S&R": "MiniMaxH3SparkAttentionSM120",
         "cnr_id": "comfyui-spark-h3",
-        "ver": "0.1.2"
+        "ver": "0.2.1"
       },
       "widgets_values": [
         "speed",
@@ -2519,7 +2519,7 @@
         0,
         12288,
         true,
-        "auto",
+        "inherit",
         "query",
         "q_reuse_k"
       ],

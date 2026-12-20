@@ -8,7 +8,7 @@ pytestmark=pytest.mark.skipif(not torch.cuda.is_available() or not os.environ.ge
 @pytest.mark.parametrize('grid,tokens', [((3,10,11),361),((2,16,16),549)])
 @pytest.mark.parametrize('bootstrap',[False,True])
 def test_independent_schedules(grid,tokens,bootstrap):
-    from comfy_kitchen.backends import cuda as ck
+    from spark_h3_kitchen.backends import cuda as ck
     from comfyui_backend import ComfyPackedLayout,ComfySparkConfig,ComfySparkController
     from comfyui_spark_split import spark_split_attention, prepare_split_attention, execute_split_attention, _core
     torch.manual_seed(31)

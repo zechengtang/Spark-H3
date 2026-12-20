@@ -25,7 +25,7 @@ def main():
     if args.repetitions < 1 or args.chunk < 64 or args.chunk % 64:
         parser.error("repetitions must be positive; chunk must be a positive multiple of 64")
 
-    from comfy_kitchen.backends import cuda as ck
+    from spark_h3_kitchen.backends import cuda as ck
     from comfyui_backend import ComfyPackedLayout, ComfySparkConfig, ComfySparkController
     from comfyui_spark_split import spark_split_attention
 

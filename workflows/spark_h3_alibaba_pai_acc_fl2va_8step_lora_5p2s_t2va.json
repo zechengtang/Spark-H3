@@ -577,7 +577,7 @@
       "properties": {
         "Node name for S&R": "MiniMaxH3SparkAttentionSM120",
         "cnr_id": "comfyui-spark-h3",
-        "ver": "0.1.0"
+        "ver": "0.2.1"
       },
       "widgets_values": [
         "fidelity",

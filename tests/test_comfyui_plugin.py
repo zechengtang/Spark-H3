@@ -366,6 +366,23 @@ def test_chunked_rejects_unsupported_settings_before_inference(unsupported):
         _RunState.create(8, .2, .2, chunk_path="none", **unsupported)
 
 
+def test_native_split_checks_the_isolated_cuda_extension(monkeypatch):
+    from comfyui_spark_split import native_split_attention
+
+    for name in ("comfy", "comfy.model_management", "comfy.model_prefetch"):
+        monkeypatch.setitem(sys.modules, name, ModuleType(name))
+    backends = ModuleType("spark_h3_kitchen.backends")
+    backends.cuda = SimpleNamespace(_C=SimpleNamespace())
+    monkeypatch.setitem(sys.modules, backends.__name__, backends)
+    # Stop at input validation so the namespace check also runs on CPU.
+    args = (SimpleNamespace(head_dim=64), None, None, None, 0, None, "drop_k")
+    with pytest.raises(RuntimeError, match="spark-h3-kitchen.*spark_attn_chunked_core"):
+        native_split_attention(*args)
+    backends.cuda._C.spark_attn_chunked_core = lambda: None
+    with pytest.raises(ValueError, match="head_dim=128"):
+        native_split_attention(*args)
+
+
 def test_comfy_chunked_switch_selects_native_attention_path(monkeypatch):
     import comfyui_nodes as nodes
     import comfyui_spark_split as split
@@ -716,7 +733,7 @@ def test_spark_ablation_modes_are_orthogonal():
     with pytest.raises(ValueError, match="midpoint_direction_mode"):
         _RunState.create(20, 0.2, 0.1, midpoint_direction_mode="invalid")
     for legacy in ("full_target189", "topk10_base"):
-        with pytest.raises(ValueError, match="only comfy-kitchen global modes"):
+        with pytest.raises(ValueError, match="only native Spark global modes"):
             _RunState.create(20, 0.2, 0.1, legacy)
     with pytest.raises(ValueError, match="topk_mode"):
         _RunState.create(20, 0.2, 0.1, topk_mode="invalid")
@@ -1656,12 +1673,12 @@ def test_backend_preserves_independent_reblock_and_reweight_flags(monkeypatch, r
         return permutation, permutation, permutation, None
     monkeypatch.setattr(planner, "build_comfy_reblock_permutations", build)
     captured = []
-    cuda_module = ModuleType("comfy_kitchen.backends.cuda")
+    cuda_module = ModuleType("spark_h3_kitchen.backends.cuda")
     def spark(q, k, v, **kwargs):
         captured.append(kwargs)
         return q
     cuda_module.spark_attn = spark
-    monkeypatch.setitem(sys.modules, "comfy_kitchen.backends.cuda", cuda_module)
+    monkeypatch.setitem(sys.modules, "spark_h3_kitchen.backends.cuda", cuda_module)
     controller = backend.ComfySparkController(backend.ComfySparkConfig())
     controller.reblock_enabled = reblock
     controller.reweight_enabled = reweight

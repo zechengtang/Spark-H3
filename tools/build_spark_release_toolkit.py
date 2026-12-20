@@ -9,7 +9,7 @@ import shutil
 import zipfile
 from pathlib import Path
 
-from build_comfyui_package import DEFAULT_VERSION, assemble, _validate_kernel_wheel
+from build_comfyui_package import DEFAULT_VERSION, assemble, write_workflow, _validate_kernel_wheel
 
 ROOT = Path(__file__).resolve().parents[1]
 TEMPLATES = Path(__file__).resolve().parent / "spark_release_toolkit"
@@ -24,7 +24,7 @@ TEMPLATE_FILES = (
     "README.md", "build.py", "validate.py",
     "config.py", "preflight.py",
     "validate_wheels.py", "run_lightx2v_three_variants.py",
-    "lightx2v_workflow.json", "bundle.py",
+    "bundle.py",
 )
 
 
@@ -64,6 +64,10 @@ def generate(
                  else ("build.sh", "validate.sh")):
         shutil.copy2(TEMPLATES / name, output / name)
     # lightx2v_workflow.json is the maintained eight-step validation graph.
+    write_workflow(
+        TEMPLATES / "lightx2v_workflow.json", output / "lightx2v_workflow.json",
+        architecture=architecture, version=DEFAULT_VERSION,
+    )
     wheelhouse = output / "wheelhouse"
     wheelhouse.mkdir()
     (wheelhouse / "PUT_PLATFORM_WHEELS_HERE.txt").write_text(

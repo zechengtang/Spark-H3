@@ -68,7 +68,7 @@ def _tree(features,layout,cfg):
 
 
 def _core(ws,p,perm,km,vs,controller,layout,t,h):
-    from comfy_kitchen.backends import cuda as ck
+    from spark_h3_kitchen.backends import cuda as ck
     from comfy_kitchen.allocation import allocation_context
     cfg=controller.config;dev=ws.device;ntb=p['NTB'];rtp=((ntb+63)//64)*64
     try: from .comfyui_backend import _topk_ratio
@@ -130,7 +130,8 @@ class SplitAttentionPlan:
 def prepare_split_attention(controller,provider,t,h,rope,weights,eps,layout,stale_stats,
                             *,scheme,chunk=4096,trace=None):
     """Finish global reblock before allocating the attention workspace."""
-    from comfy_kitchen.backends import cuda as ck
+    from spark_h3_kitchen.backends import cuda as ck
+    from comfy_kitchen.allocation import allocation_context
     try:
         from .h3_sparse_attention.mahalanobis_kmeans import hilbert_midpoint_sample_indices,batched_noncentered_metric_factor
         from .h3_sparse_attention.landmark_projection import project_bthd
@@ -159,7 +160,9 @@ def prepare_split_attention(controller,provider,t,h,rope,weights,eps,layout,stal
     if t!=layout.sequence_length or not 0<layout.video_tokens<=t or h<=0 or chunk<=0 or chunk%64:
         raise ValueError('invalid split attention layout or producer chunk')
     dev=rope.device;rot=rope.shape[-3]*2;video=layout.video_tokens
-    fab=ck._packed_rope_fab(rope,t,rot)
+    # The isolated backend caches this table beyond Comfy's temporary graph.
+    with allocation_context():
+        fab=ck._packed_rope_fab(rope,t,rot)
     qw,kw=(x.to(device=dev,dtype=torch.bfloat16).contiguous() for x in weights)
     ids=hilbert_midpoint_sample_indices(layout.grid,video//64,device=dev)
     raw=provider('q',indices=ids)
@@ -211,7 +214,7 @@ def prepare_split_attention(controller,provider,t,h,rope,weights,eps,layout,stal
 @torch.no_grad()
 def execute_split_attention(controller,provider,plan,*,trace=None):
     """Replay producer chunks, then run Spark BSA/reweight with a fixed plan."""
-    from comfy_kitchen.backends import cuda as ck
+    from spark_h3_kitchen.backends import cuda as ck
     trace=trace or (lambda stage: None)
     t,h=plan.tokens,plan.heads
     fab,qw,kw=plan.fab,plan.qw,plan.kw
@@ -350,9 +353,9 @@ def project_parts(linear,x,kind,width,*,head_start=0,head_end=None,head_dim=128)
 def native_split_attention(attn,x,rope,layout,layer,state,scheme,*,head_chunks=1):
     import comfy.model_management
     import comfy.model_prefetch
-    from comfy_kitchen.backends import cuda as ck
+    from spark_h3_kitchen.backends import cuda as ck
     if not hasattr(ck._C, 'spark_attn_chunked_core'):
-        raise RuntimeError('Spark chunked requires a rebuilt comfy-kitchen CUDA extension')
+        raise RuntimeError('Spark chunked requires spark-h3-kitchen with spark_attn_chunked_core')
     if int(attn.head_dim) != 128 or x.ndim != 2 or x.dtype != torch.bfloat16:
         raise ValueError('Spark chunked requires BF16 [tokens, hidden] input and head_dim=128')
     t=x.shape[0];h=int(attn.heads)

@@ -104,6 +104,8 @@ def test_generated_windows_kits_select_their_own_architecture(tmp_path):
         assert identity["architecture"] == arch
         graph = json.loads((kit / "lightx2v_workflow.json").read_text(encoding="utf-8"))
         nodes = {node["id"]: node for node in graph["nodes"]}
+        assert nodes[141]["type"] == f"MiniMaxH3SparkAttention{arch.upper()}"
+        assert nodes[141]["properties"]["ver"] == identity["version"]
         assert nodes[124]["widgets_values_named"]["steps"] == 8
         assert nodes[141]["widgets_values_named"]["steps"] == 8
         assert nodes[141]["widgets_values_named"]["warmup_steps"] == 2
