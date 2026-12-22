@@ -109,11 +109,11 @@ with install_h3_spark_attn(
 
 关闭 ComfyUI，将安装包解压到 `ComfyUI/custom_nodes/`。用 ComfyUI 的 Python 运行 `ComfyUI/custom_nodes/ComfyUI-Spark-H3/install.py`，再重启 ComfyUI。详见[中文安装指南](comfyui/INSTALL.zh-CN.md)和[示例工作流](comfyui/README.zh-CN.md)。
 
-如需压缩 Ref2VA 任务中的参考视频，可另行安装独立插件 **[VPack v0.1.0](https://github.com/zechengtang/VPack)**。
+如需进一步加速 Ref2VA 工作流，可安装独立插件 **[VPack v0.1.0](https://github.com/zechengtang/VPack)**，压缩已编码的参考视频。
 
 ## 步数约定
 
-`MiniMaxH3Scheduler` 会把最后的 `σ=0` 时间点计入 `num_inference_steps`，因此默认的 `num_inference_steps=50` 实际运行 49 个去噪步骤。详见 [Hugging Face 调度器文档](https://huggingface.co/docs/diffusers/main/api/schedulers/minimax_h3)。
+Spark 安装器默认按 20 步去噪配置。由于 [`MiniMaxH3Scheduler`](https://huggingface.co/docs/diffusers/main/api/schedulers/minimax_h3) 会计入末尾的 `σ=0`，请在调用 pipeline 时传入 `num_inference_steps=21`。如果沿用 pipeline 的默认值 `num_inference_steps=50`，请在安装器中设置 `num_denoise_steps=49`。
 
 <a id="todo"></a>
 <a id="project-status"></a>

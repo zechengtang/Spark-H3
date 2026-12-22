@@ -9,10 +9,11 @@ from h3_sparse_attention.reblock_hierarchy import build_reblock_hierarchy
 
 
 def test_installer_defaults_and_global_frontier():
-    plugin=install_h3_spark_attn(object(),num_denoise_steps=19)
-    cfg=plugin.config
-    assert cfg.method=='sol' and cfg.total_evaluations==19
-    assert cfg.sol_route_topk_ratio==.1 and cfg.sol_route_topk_cutoff_mode=='gemm_radix'
+    plugin = install_h3_spark_attn(object())
+    cfg = plugin.config
+    assert cfg.method == "sol" and cfg.total_evaluations == 20
+    assert cfg.sol_route_topk_ratio == 0.2
+    assert cfg.sol_route_topk_cutoff_mode == "gemm_radix"
     assert cfg.sol_route_topk_execution=='packed_external_no_route_qk'
     assert cfg.sol_min_tokens == 8192
     assert cfg.sol_sparse_video_scope=='target'
@@ -35,6 +36,31 @@ def test_installer_defaults_and_global_frontier():
     assert layout['metadata']['global_video_representative']
 
 
+@pytest.mark.parametrize("options, steps", [
+    ({}, 20),
+    ({"num_denoise_steps": 19}, 19),
+    ({"num_denoise_steps": 20}, 20),
+    ({"num_inference_steps": 20}, 19),
+    ({"num_inference_steps": 21}, 20),
+])
+def test_spark_installer_denoising_step_limit(options, steps):
+    class Transformer(torch.nn.Module):
+        transformer_blocks = ()
+
+        def forward(self, token_tags, position_ids):
+            pass
+
+    model = Transformer()
+    inputs = dict(token_tags=torch.tensor([0]), position_ids=torch.tensor([[0, 0, 0]]))
+    with install_h3_spark_attn(model, **options) as plugin:
+        for step in range(steps):
+            model(**inputs)
+            assert plugin.controller.is_warmup == (step < 4)
+        assert plugin.summary()["completed_evaluations"] == steps
+        with pytest.raises(RuntimeError, match="more transformer evaluations"):
+            model(**inputs)
+
+
 def test_denoise_step_count_api_and_legacy_grid_compatibility():
     assert H3SparseAttentionConfig.spark(num_denoise_steps=4).total_evaluations == 4
     assert H3SparseAttentionConfig.spark(num_denoise_steps=8).total_evaluations == 8
@@ -42,7 +68,7 @@ def test_denoise_step_count_api_and_legacy_grid_compatibility():
     assert H3SparseAttentionConfig.sol(num_denoise_steps=49).total_evaluations == 49
     assert H3SparseAttentionConfig.spark(num_inference_steps=20).total_evaluations == 19
     assert H3SparseAttentionConfig.sol(num_inference_steps=50).total_evaluations == 49
-    assert H3SparseAttentionConfig.spark().total_evaluations == 19
+    assert H3SparseAttentionConfig.spark().total_evaluations == 20
     assert H3SparseAttentionConfig.sol().total_evaluations == 19
     assert H3SparseAttentionConfig().total_evaluations == 19
     assert H3SparseAttentionConfig.sol(
@@ -65,7 +91,7 @@ def test_warmup_modes_match_comfyui_evaluation_count_semantics():
     assert "min_tokens" in install_parameters
     assert "topk_ratio" in install_parameters
 
-    default = H3SparseAttentionConfig.spark(num_denoise_steps=19)
+    default = H3SparseAttentionConfig.spark()
     assert default.warmup_mode == "warmup_ratio"
     assert default.warmup_ratio == 0.2
     assert default.warmup_steps == 4
@@ -114,9 +140,10 @@ def test_warmup_modes_match_comfyui_evaluation_count_semantics():
         install_h3_spark_attn(object(), min_tokens=8192, sol_min_tokens=8192)
     with pytest.raises(ValueError, match="min_tokens"):
         install_h3_spark_attn(object(), min_tokens=-1)
-    assert install_h3_spark_attn(
-        object(), topk_ratio=0.2
-    ).config.sol_route_topk_ratio == 0.2
+    explicit = install_h3_spark_attn(object(), topk_ratio=0.1).config
+    legacy = install_h3_spark_attn(object(), sol_route_topk_ratio=0.1).config
+    assert explicit.sol_route_topk_ratio == 0.1
+    assert legacy == explicit
     with pytest.raises(ValueError, match="cannot be combined"):
         install_h3_spark_attn(
             object(), topk_ratio=0.1, sol_route_topk_ratio=0.1

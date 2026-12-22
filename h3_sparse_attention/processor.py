@@ -480,7 +480,7 @@ class H3SparseAttentionConfig:
             # Spark applies sparse attention to every eligible transformer
             # layer by default. Callers can opt leading layers back into dense.
             sol_dense_layers=0,
-            sol_route_topk_ratio=0.1,
+            sol_route_topk_ratio=0.2,
             sol_route_topk_cutoff_mode="gemm_radix",
             # Export the packed route once and let the attention kernel consume
             # it without recomputing route QK. Threshold and CTA-local fused
@@ -507,7 +507,7 @@ class H3SparseAttentionConfig:
             defaults.pop("landmark_tree_v2_children", None)
         defaults.update(overrides)
         total_evaluations = _resolve_denoise_steps(
-            num_inference_steps, num_denoise_steps, default=19
+            num_inference_steps, num_denoise_steps, default=20
         )
         return cls(total_evaluations=total_evaluations, **defaults)
 
@@ -1105,7 +1105,13 @@ def install_h3_spark_attn(
     ] = "full",
     **config_overrides,
 ) -> H3SparseAttentionPlugin:
-    """Return the Spark plugin: Sol TopK10, ungrouped LMv2, global reweight."""
+    """Return the Spark plugin with Top-K routing, ungrouped LMv2, and global reweighting.
+
+    By default, Spark expects 20 denoising steps and uses ``topk_ratio=0.2``.
+    For a different schedule, pass ``num_denoise_steps`` or the legacy
+    ``num_inference_steps`` count, which includes the terminal sigma.
+    Set the pipeline schedule separately.
+    """
     if dense_layers is not None:
         if "sol_dense_layers" in config_overrides:
             raise ValueError(

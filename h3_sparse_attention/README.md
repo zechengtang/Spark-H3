@@ -59,11 +59,15 @@ then restores them even if inference raises. Call `attention.reset()` before
 a second pipeline invocation inside the same context. With the default
 [MiniMaxH3Scheduler sigma grid](https://huggingface.co/docs/diffusers/main/api/schedulers/minimax_h3),
 prefer the installer's `num_denoise_steps` parameter, which directly counts
-actual denoising iterations and Transformer evaluations. The legacy installer
-parameter `num_inference_steps` remains supported and is interpreted as the
-sigma-grid count. For the pipeline, set
-`num_inference_steps = num_denoise_steps + 1` because the grid includes the
-terminal `0`.
+actual denoising iterations and Transformer evaluations. If you omit both
+step arguments, `install_h3_spark_attn` expects 20 denoising steps and
+`install_h3_sol_attn` expects 19. The legacy installer argument
+`num_inference_steps` counts sigma points, including the terminal `0`.
+
+Set the pipeline schedule separately. For 20 denoising steps, pass
+`num_inference_steps=21` to the pipeline. For other schedules, pass
+`num_denoise_steps` to the installer and `num_inference_steps=num_denoise_steps + 1`
+to the pipeline.
 
 Both installers default to `warmup_mode="warmup_ratio"` and `warmup_ratio=0.2`.
 They use dense attention for the first `ceil(num_denoise_steps * warmup_ratio)`
@@ -103,9 +107,10 @@ The ComfyUI Spark node currently supports only the dense-tail choice.
 
 ## Spark inference integration
 
-`install_h3_spark_attn` enables both reblocking and reweighting. This example
-uses 20 denoising steps with four dense warmup steps and sets `topk_ratio`
-to `0.2` (the default is `0.1`).
+`install_h3_spark_attn` enables both reblocking and reweighting. By default,
+Spark uses dense attention for the first 4 of 20 denoising steps. During
+sparse attention, `topk_ratio=0.2` targets 20% of the candidate blocks per
+query block for exact attention. Set `topk_ratio=0.1` to keep the previous 10% budget.
 
 ```python
 from h3_sparse_attention import install_h3_spark_attn
@@ -133,7 +138,7 @@ Default Spark settings match the source:
 
 - Sequences shorter than 8192 packed tokens use the original dense attention;
   `min_tokens=0` disables this size gate.
-- Native mean Top-K routing with ratio `0.1`, `gemm_radix` cutoffs, and
+- Native mean Top-K routing with `topk_ratio=0.2`, `gemm_radix` cutoffs, and
   `packed_external_no_route_qk` execution. This exports the packed route once
   and avoids recomputing route QK inside the attention kernel. Explicit
   `threshold` execution and automatic threshold fallback are disabled so a

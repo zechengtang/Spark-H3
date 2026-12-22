@@ -123,14 +123,16 @@ then restart ComfyUI.
 See the [installation guide](comfyui/standalone/README.md) and
 [example workflows](comfyui/README.md).
 
-For reference-video compression in Ref2VA workflows, install the separate
-**[VPack v0.1.0](https://github.com/zechengtang/VPack)** plugin.
+To further speed up Ref2VA workflows, install **[VPack v0.1.0](https://github.com/zechengtang/VPack)**,
+a separate plugin that compresses encoded reference videos.
 
 ## Step-count convention
 
-`MiniMaxH3Scheduler` includes the final `σ=0` endpoint in
-`num_inference_steps`, so the default `num_inference_steps=50` runs 49 denoising steps. See the
-[Hugging Face scheduler documentation](https://huggingface.co/docs/diffusers/main/api/schedulers/minimax_h3).
+The Spark installer expects 20 denoising steps by default. Pass
+`num_inference_steps=21` to the pipeline because
+[`MiniMaxH3Scheduler`](https://huggingface.co/docs/diffusers/main/api/schedulers/minimax_h3)
+counts the final `σ=0` endpoint. If you use the pipeline default of 50,
+set `num_denoise_steps=49` in the installer.
 
 <!-- ### Benchmark comparability
 
