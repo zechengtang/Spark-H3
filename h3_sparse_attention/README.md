@@ -63,15 +63,20 @@ actual denoising iterations and Transformer evaluations. The legacy installer
 parameter `num_inference_steps` remains supported and is interpreted as the
 sigma-grid count. For the pipeline, set
 `num_inference_steps = num_denoise_steps + 1` because the grid includes the
-terminal `0`. With `warmup_mode="warmup_ratio"`, warmup is computed from
-actual denoising calls as `ceil(num_denoise_steps * warmup_ratio)`, matching
-ComfyUI's model-evaluation convention. With `warmup_mode="warmup_steps"`,
-`warmup_steps` gives the exact dense prefix length. Both modes cap the result
-at `num_denoise_steps`; the defaults are ratio mode, `warmup_ratio=0.2`, and
-`warmup_steps=4`. Thus 19 denoising steps with the default ratio produce four
-dense evaluations. The legacy `warmup_percent` parameter remains supported
-when none of the new warmup parameters are supplied. The first transformer
-layer remains dense by default.
+terminal `0`.
+
+Both installers default to `warmup_mode="warmup_ratio"` and `warmup_ratio=0.2`.
+They use dense attention for the first `ceil(num_denoise_steps * warmup_ratio)`
+steps, matching ComfyUI's convention. At 20%, rounding up gives 2 dense steps
+for both 8-step and 6-step schedules, and 1 dense step for a 4-step schedule.
+To keep the warmup fixed at four steps when changing the schedule,
+set `warmup_mode="warmup_steps"` and `warmup_steps=4`
+together. Both modes cap the warmup at `num_denoise_steps`. The legacy
+`warmup_percent` parameter remains supported when no other warmup parameters
+are supplied.
+
+After warmup, Spark defaults to `dense_layers=0`. Sol defaults to
+`dense_layers=1`, which keeps the first transformer layer dense.
 
 For fixed Top-K routing, `sol_exact_block_radius=0` forces only the self block
 exact, while `1` forces the self block and its two immediate neighbors. These
@@ -98,33 +103,29 @@ The ComfyUI Spark node currently supports only the dense-tail choice.
 
 ## Spark inference integration
 
-`install_h3_spark_attn` enables reblocking and reweighting together in the H3
-attention path. It follows the updated MiniMax-H3-Sparse installer defaults:
+`install_h3_spark_attn` enables both reblocking and reweighting. This example
+uses 20 denoising steps with four dense warmup steps and sets `topk_ratio`
+to `0.2` (the default is `0.1`).
 
 ```python
 from h3_sparse_attention import install_h3_spark_attn
 
-# MiniMaxH3Scheduler includes the terminal sigma=0 in num_inference_steps,
-# but that terminal point does not run the transformer.
-num_denoise_steps = 19
-num_inference_steps = num_denoise_steps + 1
+num_denoise_steps = 20
 
 with install_h3_spark_attn(
     pipe.transformer,
     num_denoise_steps=num_denoise_steps,
-    mode="full",
-    warmup_mode="warmup_steps",
-    warmup_steps=4,
-    dense_layers=0,
-    topk_ratio=0.1,
+    warmup_ratio=0.2,
+    topk_ratio=0.2,
 ) as attention:
-    result = pipe(..., num_inference_steps=num_inference_steps)
+    # MiniMaxH3Scheduler includes the terminal sigma=0.
+    result = pipe(**inputs, num_inference_steps=num_denoise_steps + 1)
     stats = attention.summary()
 ```
 
 The installer is also exported from `h3_sparse_attention.spark`. It uses the
-same reversible processor installation, dense warmup steps, dense first layer, and
-exact context handling as the Sol installer. Call `attention.reset()` before
+same reversible processor installation, dense warmup steps, and exact context
+handling as the Sol installer. Call `attention.reset()` before
 another pipeline invocation in the same context. Reset/removal releases the
 cached reblocking plans and query topology.
 

@@ -88,25 +88,22 @@ then install Spark in the same environment with a compatible PyTorch/CUDA stack:
 python -m pip install -e '.[cuda]'
 ```
 
-Wrap an already loaded pipeline with the Spark installer:
+With `pipe` already loaded, run 20 denoising steps. At the default 20% warmup
+ratio, Spark uses dense attention for the first 4 steps.
 
 ```python
 from h3_sparse_attention import install_h3_spark_attn
 
-# MiniMaxH3Scheduler includes the terminal sigma=0 in num_inference_steps,
-# but that terminal point does not run the transformer.
-num_denoise_steps = 19
-num_inference_steps = num_denoise_steps + 1
+num_denoise_steps = 20
 
 with install_h3_spark_attn(
     pipe.transformer,
     num_denoise_steps=num_denoise_steps,
-    warmup_mode="warmup_steps",
-    warmup_steps=4,
-    dense_layers=0,
-    topk_ratio=0.1,
+    warmup_ratio=0.2,
+    topk_ratio=0.2,
 ):
-    result = pipe(**inputs, num_inference_steps=num_inference_steps)
+    # MiniMaxH3Scheduler includes the terminal sigma=0.
+    result = pipe(**inputs, num_inference_steps=num_denoise_steps + 1)
 ```
 
 <a id="comfyui-installation"></a>

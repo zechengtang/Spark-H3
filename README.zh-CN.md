@@ -84,25 +84,21 @@ Spark-H3 提供 Spark 注意力算子及其与 MiniMax-H3 推理流程的集成�
 python -m pip install -e '.[cuda]'
 ```
 
-在已加载的 pipeline 中使用 Spark 安装器：
+以下示例使用已加载的 `pipe` 运行 20 步去噪。按 Spark 默认的 20% 预热比例，前 4 步使用稠密注意力。
 
 ```python
 from h3_sparse_attention import install_h3_spark_attn
 
-# MiniMaxH3Scheduler 会将末尾的 sigma=0 计入 num_inference_steps，
-# 但这个时间点不会运行 transformer。
-num_denoise_steps = 19
-num_inference_steps = num_denoise_steps + 1
+num_denoise_steps = 20
 
 with install_h3_spark_attn(
     pipe.transformer,
     num_denoise_steps=num_denoise_steps,
-    warmup_mode="warmup_steps",
-    warmup_steps=4,
-    dense_layers=0,
-    topk_ratio=0.1,
+    warmup_ratio=0.2,
+    topk_ratio=0.2,
 ):
-    result = pipe(**inputs, num_inference_steps=num_inference_steps)
+    # MiniMaxH3Scheduler 会计入末尾的 sigma=0。
+    result = pipe(**inputs, num_inference_steps=num_denoise_steps + 1)
 ```
 
 <a id="comfyui-installation"></a>
