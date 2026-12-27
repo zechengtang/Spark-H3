@@ -41,7 +41,6 @@ Spark-H3 v0.2.1 默认使用 `mode=fidelity`、`warmup_mode=warmup_ratio`、`war
 | `topk_mode` | Top-K 预算方式：默认 `topk_ratio`，用随视频长度变化的比例；`topk_blocks` 用固定块数。 |
 | `topk_blocks` | 每个 query 块精确计算的候选视频块数。仅在 `topk_mode=topk_blocks` 时生效；本地 10 秒 768p 样本可参考 `114≈10%`、`228≈20%`、`342≈30%`，建议先用 `228`。实际保留数会受候选块总数限制；额外的 dense sink 不计入这个预算。 |
 | `dense_backend` | dense 预热、`dense_layers`、短序列和非严格模式回退使用的注意力后端。`inherit`（默认）不强制覆盖，沿用模型或 ComfyUI 当前设置，并不表示自动选择最快后端；`kitchen` 使用独立的 `spark-h3-kitchen` 提供的 INT8 attention；`sage` 强制使用单独安装的 SageAttention；`sdpa` 强制使用 PyTorch SDPA。选择不可用的强制后端会在安装节点补丁时明确报错，不会静默换成其他后端。此选项只改变 dense 调用，不改变 Spark 稀疏 kernel。 |
-| `chunk_path` | 默认 `none`，使用常规 Spark 路径。`drop_k` 在规划阶段省去完整原始 K 的存储，随后分块重算 QKV。使用时保留 `reblock_layout=q_reuse_k`，并按[分块构建指南](spark_chunked.md)准备对应的后端和独立 producer 动态库。 |
 | `tail_granularity` | 近似分支的 Q 粒度。`query`（默认）对应 sol-engine 的 Sol 实现思路：只对 K/V 下采样，每条真实 Q 分别消费近似汇总。`block` 对应 ComfyUI 的 Sol 实现思路：Q 和 K/V 都按块下采样，同一 Q 块共享近似结果。Spark 的精确分支在两种模式下仍使用真实 Q；此参数不控制视频尾块的 dense 策略。 |
 | `reblock_layout` | reblock 布局。默认 `q_reuse_k`（与 Python API 的 `q_from_k` 同义）只构造 K 侧布局并让 Q 共用同一 permutation，从而省去 Q 侧 M2、投影、树构建和重复索引存储。`independent` 分别构造 Q/K 布局，用于复现旧版行为。 |
 
@@ -51,7 +50,7 @@ Spark-H3 v0.2.1 默认使用 `mode=fidelity`、`warmup_mode=warmup_ratio`、`war
 
 `dense_backend` 在 Python 层选择已安装的后端，切换时无需重新编译 Spark wheel。`sage` 需要安装 `sageattention`。`kitchen` 需要独立的 `spark-h3-kitchen` 支持 INT8 attention，保留 ComfyUI 官方的 `comfy-kitchen`。
 
-`producer_chunk` 只改变 Python producer 的分块大小，无需重新编译 wheel。除非在特定显存压力下进行过实测，建议保留默认值 `16384`。
+`producer_chunk` 只改变 Python producer 每次处理的 token 数，无需重新编译 wheel。建议先使用默认值 `16384`。从旧版升级时，请参阅[安装、升级与恢复指南](../comfyui/INSTALL.zh-CN.md)。
 
 当 `dense_backend=inherit` 且该字段没有连接外部输入时，节点会显示不参与工作流序列化的按钮“Dense warmup 加速：可使用 dense_backend=kitchen → 一键切换”。点击后会将 dense backend 切换为 kitchen，按钮随即隐藏；默认值仍保持 inherit。
 
