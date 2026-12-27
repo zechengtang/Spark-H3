@@ -504,6 +504,10 @@ class H3SparseAttentionConfig:
             sol_virtual_query_levels_up=99,
             sol_virtual_query_route_score="native_mean",
         )
+        # A fixed exact radius still requires an explicit shared layout.
+        # Keep Sol and fixed-layout modes on their existing defaults.
+        if reblock and overrides.get("sol_exact_block_radius") is None:
+            defaults["landmark_tree_v2_layout_reuse"] = "q_from_k"
         if overrides.get("landmark_tree_v2_fanout") is not None and "landmark_tree_v2_children" not in overrides:
             defaults.pop("landmark_tree_v2_children", None)
         defaults.update(overrides)
@@ -1108,6 +1112,9 @@ def install_h3_spark_attn(
     """Return the Spark plugin with Top-K routing, ungrouped LMv2, and global reweighting.
 
     By default, Spark expects 20 denoising steps and uses ``topk_ratio=0.2``.
+    In ``full`` and ``reblock_only``, Q reuses K's permutation by default.
+    Pass ``landmark_tree_v2_layout_reuse="independent"`` for separate trees.
+    With reblocking, ``sol_exact_block_radius`` requires an explicit shared layout.
     For a different schedule, pass ``num_denoise_steps`` or the legacy
     ``num_inference_steps`` count, which includes the terminal sigma.
     Set the pipeline schedule separately.

@@ -183,7 +183,7 @@ def test_config_defaults_and_experiment_validation():
     assert baseline.landmark_tree_v2_proxy_update_rule == "mean"
     assert baseline.landmark_tree_v2_landmark_mode == "midpoint"
     assert not hasattr(baseline, "landmark_tree_v2_landmark_compression")
-    assert baseline.landmark_tree_v2_layout_reuse == "independent"
+    assert baseline.landmark_tree_v2_layout_reuse == "q_from_k"
     assert dataclasses.asdict(H3SparseAttentionConfig.spark(
         20,
         landmark_tree_v2_m2_side="none",
@@ -217,6 +217,29 @@ def test_shared_layout_only_requires_source_feature_m2(
     layout_reuse, requested, required
 ):
     assert _required_reblock_m2_side(requested, layout_reuse) == required
+
+
+def test_default_spark_reuses_the_independent_key_order():
+    # Include a partial block so the comparison covers the protected tail.
+    n = 2051
+    ids = torch.arange(n)
+    positions = torch.stack((ids * 0, ids * 0, ids), dim=1)
+    layout = PackedLayout(ids, ids, (1, 1, n), n, n, positions)
+    generator = torch.Generator().manual_seed(107)
+    q, k = torch.randn(2, 1, n, 2, 128, generator=generator, dtype=torch.bfloat16)
+
+    def plan(**options):
+        controller = _Controller(H3SparseAttentionConfig.spark(**options))
+        return _landmark_tree_v2_qk_block_permutations(controller, q, k, layout)
+
+    qp, qi, kp, ki, _, _ = plan()
+    old_qp, _, old_kp, old_ki, _, _ = plan(landmark_tree_v2_layout_reuse="independent")
+    assert not torch.equal(old_qp, old_kp)
+    # The planner returns reshaped views of the same underlying indices.
+    assert qp.is_set_to(kp)
+    assert qi.is_set_to(ki)
+    assert torch.equal(kp, old_kp)
+    assert torch.equal(ki, old_ki)
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")

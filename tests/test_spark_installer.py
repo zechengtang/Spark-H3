@@ -28,6 +28,7 @@ def test_installer_defaults_and_global_frontier():
     assert cfg.landmark_tree_v2_children==16 and cfg.landmark_tree_v2_landmark_mode=='midpoint'
     assert cfg.landmark_tree_v2_landmark_count==32
     assert cfg.landmark_tree_v2_midpoint_direction_mode == 'legacy'
+    assert cfg.landmark_tree_v2_layout_reuse == "q_from_k"
     h=build_reblock_hierarchy(72576,cfg.landmark_tree_v2_children,grid_shape=(72,24,42))
     layout=virtual_query_layout(72576,73565,cfg.sol_virtual_query_levels_up,hierarchy=h)
     assert h.roots==((0,1134),)
@@ -362,6 +363,7 @@ def test_overrides_and_plain_sol_opt_in():
         H3SparseAttentionConfig.spark(
             20, landmark_tree_v2_midpoint_direction_mode='invalid'
         )
+    assert H3SparseAttentionConfig.sol(20).landmark_tree_v2_layout_reuse == "independent"
     modes = {
         'topk_only': (False, False),
         'reblock_only': (True, False),
@@ -372,6 +374,9 @@ def test_overrides_and_plain_sol_opt_in():
         candidate = H3SparseAttentionConfig.spark(20, mode=mode)
         assert candidate.sol_spark_mode == mode
         assert candidate.sol_landmark_preprocess is reblock
+        assert candidate.landmark_tree_v2_layout_reuse == (
+            "q_from_k" if reblock else "independent"
+        )
         assert (candidate.sol_reweight_components != 'none') is reweight
         assert candidate.sol_virtual_query_levels_up == 99
         assert candidate.sol_virtual_query_target_blocks is None
@@ -391,6 +396,15 @@ def test_overrides_and_plain_sol_opt_in():
     ).sol_sparse_video_scope == 'target_and_condition'
     with pytest.raises(ValueError, match='sol_sparse_video_scope'):
         H3SparseAttentionConfig.spark(20, sol_sparse_video_scope='all')
+
+
+@pytest.mark.parametrize("mode", ["full", "reblock_only"])
+@pytest.mark.parametrize("layout", ["independent", "k_from_q", "q_from_k"])
+def test_spark_installer_honors_explicit_reblock_layout(mode, layout):
+    plugin = install_h3_spark_attn(
+        object(), mode=mode, landmark_tree_v2_layout_reuse=layout
+    )
+    assert plugin.config.landmark_tree_v2_layout_reuse == layout
 
 
 def test_exact_block_radius_configuration_and_reblock_guard():

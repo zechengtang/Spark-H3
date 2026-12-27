@@ -8,16 +8,16 @@ Reblock 不修改 attention 使用的 Q/K/V 数值，而是重新组织 token，
 
 这样做有两个目的：让重要 attention mass 更集中在少量块中，使固定 Top-K 预算更有效；让未选中块的压缩近似更容易准确。它不保证两个目标一定同时改善，需要实验验证。
 
-整个过程可以理解为：
+Diffusers 的 Spark `full` 和 `reblock_only` 模式默认使用 `q_from_k`，对应 ComfyUI 的 `q_reuse_k`。默认流程如下。
 
 ```text
 当前层、当前步的原始 Q/K/V
           │
           ▼
-采样 Q/K，构造对侧二阶矩 M2
+采样当前层的 Q，估计二阶矩 M_Q
           │
           ▼
-生成仅供聚类使用的 Q/K 特征
+用 M_Q 的 Cholesky 因子变换 K，得到聚类特征
           │
           ▼
 从 flat 顺序开始，按容量递归划分
@@ -25,7 +25,7 @@ Reblock 不修改 attention 使用的 Q/K/V 数值，而是重新组织 token，
   → 当前节点全部 token 按方向分配
           │
           ▼
-得到各自的 Q64、K64 布局及置换索引
+生成 K 的 64-token 块布局，Q 和 V 沿用 K 的排列
           │
           ▼
 用原始 Q/K/V 做路由、摘要和 attention
@@ -34,30 +34,23 @@ Reblock 不修改 attention 使用的 Q/K/V 数值，而是重新组织 token，
 把 Q 侧输出恢复到原始 token 顺序
 ```
 
-Q 和 K 各自构造布局，V 跟随 K；不是用同一套排列同时重排 Q/K/V。各 batch/head 的布局根据其数据计算。在启用 sparse attention 的层和步上使用当前输入重算；缓存执行计划不等于复用旧 token 分组。
+每个样本、每个头根据当前输入构造一份 K 排列，Q 和 V 共用这份索引，三者仍使用各自的原始数值。共享只发生在本次分组内，不需要保存上一步的排列。
+
+要复现旧版双树布局，可向 `install_h3_spark_attn` 传入 `landmark_tree_v2_layout_reuse="independent"`。此时 Q 和 K 分别建树，V 跟随 K。启用 Reblock 并设置 `sol_exact_block_radius` 时，仍须显式选择 `q_from_k` 或 `k_from_q`。
 
 ## 2. 为什么先做 M2 变换？
 
-Q 的聚类应考虑“这些 Q 与 K 交互时有多不同”，而不仅是 Q 自身的几何距离。因此 Q 使用对侧 K 的二阶矩，K 使用对侧 Q 的二阶矩。
-
-概念上：
+为了衡量两个 K 与当前 Q 交互时的差异，默认路径使用 Q 的非中心二阶矩，按 trace 与维度缩放的 ridge 做正则化，再通过 Cholesky 分解构造 K 的聚类特征。
 
 \[
-M_K=\mathbb E[kk^\top],\qquad M_Q=\mathbb E[qq^\top].
+M_Q=\mathbb E[qq^\top],\qquad L_QL_Q^\top=M_Q+\lambda_Q I,\qquad X_K=K L_Q.
 \]
 
-加上按 trace／维度缩放的 ridge 后，通过 Cholesky 得到因子，构造聚类特征：
-
-\[
-X_Q=Q L_K,\qquad X_K=K L_Q,
-\quad L_KL_K^\top=M_K+\lambda_K I.
-\]
-
-当前使用非中心化二阶矩，不是减去均值后的协方差，也不是逆协方差 whitening。cosine 距离在这些变换后的特征上计算。
+cosine 距离在变换后的特征上计算。选择 `independent` 时，还要用 K 的二阶矩构造 Q 的聚类特征 \(X_Q=Q L_K\)，为 Q 单独分组。
 
 M2 并非用所有 token 直接构造：当前入口沿全局 Hilbert 顺序取均匀 midpoint 样本，样本数为完整 64-token video 块数。这与下面“每个树节点的 32 个 landmarks”是两套不同采样。
 
-在 Diffusers 和 ComfyUI 的推理路径中，M2 和余弦距离的 FP32 矩阵乘法显式指定 `out=`，避免外层 autocast 降低计算精度。控制器分别复用 Gram 矩阵和 landmark 间距离矩阵的临时缓冲区。Q 和 K 顺序使用同一个 Gram 缓冲区，已生成的因子有独立存储。缓冲区按需扩容，随控制器缓存清空而释放。CUDA Graph 捕获时由图自身管理临时存储。
+在 Diffusers 和 ComfyUI 的推理路径中，M2 和余弦距离的 FP32 矩阵乘法显式指定 `out=`，避免外层 autocast 降低计算精度。控制器分别复用 Gram 矩阵和 landmark 间距离矩阵的临时缓冲区。双树模式下，Q 和 K 依次使用同一个 Gram 缓冲区，已生成的因子有独立存储。缓冲区按需扩容，随控制器缓存清空而释放。CUDA Graph 捕获时由图自身管理临时存储。
 
 这项保护不改变特征投影、融合打分核或 Top-K 的既定精度，也不改变 Cholesky 分解的异常处理。
 
@@ -102,7 +95,7 @@ fanout=16 表示一次外层划分最多产生 16 个子节点，不表示每个
 | 模块 | 回答的问题 | 当前基线 |
 |---|---|---|
 | Reblock | 哪些 token 放进同一个块？ | M2＋cosine 递归容量划分 |
-| Route | 哪些 Q64×K64 块值得精确计算？ | 块均值打分，Top-K 10% |
+| Route | 哪些 Q64×K64 块值得精确计算？ | 块均值打分，默认 Top-K 20% |
 | 近似支路 | 未选中块如何贡献 attention？ | global-anchor 加权摘要 |
 
 Reblock 输出布局和置换索引，随后用该布局中的原始 Q/K/V 构造路由和摘要。实现可以融合索引读取与打包，不必每一步都显式复制全量张量。

@@ -82,11 +82,20 @@ are supplied.
 After warmup, Spark defaults to `dense_layers=0`. Sol defaults to
 `dense_layers=1`, which keeps the first transformer layer dense.
 
+In the Spark `full` and `reblock_only` modes, Diffusers defaults to
+`landmark_tree_v2_layout_reuse="q_from_k"`. It uses the current Q second
+moment to cluster K, then applies the same permutation to Q and K within
+the layer. This matches the ComfyUI `q_reuse_k` setting. To reproduce the
+earlier two-tree layout, pass `landmark_tree_v2_layout_reuse="independent"`
+to `install_h3_spark_attn`. Changing layout can change the selected blocks
+and output even at the same Top-K ratio.
+
 For fixed Top-K routing, `sol_exact_block_radius=0` forces only the self block
 exact, while `1` forces the self block and its two immediate neighbors. These
 blocks are added outside the Top-K budget, matching `sol_force_local_blocks`.
-With reblocking this option requires `landmark_tree_v2_layout_reuse="q_from_k"`
-or `"k_from_q"`; independently reordered Q/K blocks have no shared locality.
+With reblocking, setting an exact radius still requires an explicit
+`landmark_tree_v2_layout_reuse="q_from_k"` or `"k_from_q"`. Independently
+reordered Q/K blocks have no shared locality.
 
 Only the generated target-video grid is sparse. Conditioning video, text, and
 audio are packed after the target as exact K/V sinks; their query rows are
@@ -147,8 +156,9 @@ Default Spark settings match the source:
   architectures fail before sparse execution. The slower legacy `packed_external` execution was
   removed after dual-SM120 verification showed bitwise-identical output; old
   configurations receive a migration error directing them to the no-QK mode.
-- Landmark-v2 Q/K reblocking using opposite second moments, cosine distance,
-  fanout 16 with `power_of_two_fanout` scheduling, 32 midpoint landmarks, and no temporal grouping.
+- Landmark-v2 groups K using the second moment of Q and cosine distance.
+  Q and V use the resulting K order. The tree uses fanout 16 with
+  `power_of_two_fanout` scheduling, 32 midpoint landmarks, and no temporal grouping.
 - The midpoint direction builder is fixed to the historical two-stage
   `legacy` calculation for bitwise compatibility with the Table 4 Spark run.
   `landmark_tree_v2_midpoint_direction_mode="fused"` is rejected by both the
