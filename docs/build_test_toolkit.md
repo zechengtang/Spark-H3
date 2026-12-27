@@ -40,9 +40,9 @@ python tools/build_spark_release_toolkit.py \
 编译时还核对 PyTorch 识别的 CUDA Toolkit 与 `PATH` 中的 `nvcc`，
 并固定使用 13.0 工具链。`nvidia-smi` 显示的驱动支持上限可以高于 13.0。
 
-**完整验证的范围比节点的兼容范围窄。** Spark-H3 0.2.1 支持 ComfyUI
-0.38.x–0.40.x 和 0.42.x–0.48.x。工具包 `full` 模式读取 `comfyui_version.py`，
-目前只接受 0.38.x–0.40.x 和 0.42.x–0.44.x。`audit` 模式不检查 ComfyUI 版本。
+工具包 `full` 模式读取 `comfyui_version.py`，接受 0.38.x–0.40.x 和 0.42.x–0.48.x。
+`audit` 模式只核验 wheel。当前源码使用构建后缀为 `.2` 的后端，支持双锚点。
+已发布的 v0.2.1 安装包使用旧的 `.1` 后端，升级时请重新构建匹配的 wheel。
 
 ## 3. 编译与验证
 
@@ -73,7 +73,7 @@ python tools/build_spark_release_toolkit.py \
 
 | Linux | Windows | 用途 |
 | --- | --- | --- |
-| `--kitchen-implementation` | `-KitchenImplementation` | 编译默认生成 0.2.37 和 0.2.39 两个独立实现。完整测速默认选 0.2.37，可在编译和验证时指定同一实现 |
+| `--kitchen-implementation` | `-KitchenImplementation` | 编译默认生成 0.2.37 和 0.2.45 两个独立实现。完整测速默认选 0.2.37，可在编译和验证时指定同一实现 |
 | `--steps` | `-Steps` | 同时修改采样器和 Spark 节点步数，默认 8 |
 | `--lora-name` | `-LoraName` | 选择 `models/loras/` 中的 `.safetensors` 文件名 |
 | `--results` | `-Results` | 指定结果目录，默认 `results-full/` 或 `results-audit/` |

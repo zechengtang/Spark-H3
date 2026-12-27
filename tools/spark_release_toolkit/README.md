@@ -30,7 +30,7 @@ full video validation and comparison). Run these commands in the generated kit.
 /path/to/comfyui/bin/python ./bundle.py
 ```
 
-Use `--kitchen-implementation 0.2.39` on both `build.sh` and `validate.sh`
+Use `--kitchen-implementation 0.2.45` on both `build.sh` and `validate.sh`
 to build and benchmark only that implementation.
 
 ## Windows
@@ -48,14 +48,15 @@ with CUDA 13.0 Toolkit, `cuobjdump` and Git.
 ## Build and validation options
 
 Both platforms build isolated `spark-h3-kitchen` implementations 0.2.37 and
-0.2.39 by default. To skip compilation, put matching wheels in `wheelhouse/`.
+0.2.45 by default. To skip compilation, put matching wheels in `wheelhouse/`.
 Wheel audits cover all included wheels. Full validation selects 0.2.37 by
 default. Use `--kitchen-implementation` on Linux or `-KitchenImplementation`
 on Windows to select the same implementation for building and testing.
 ComfyUI keeps its official `comfy-kitchen` installation.
 
-Spark-H3 0.2.1 supports ComfyUI 0.38.x–0.40.x and 0.42.x–0.48.x.
-The kit's `full` runner currently accepts only 0.38.x–0.40.x and 0.42.x–0.44.x.
+Use the `.2` wheel builds with the current source. The `.1` wheels in the
+v0.2.1 release predate dual-anchor support. The `full` runner accepts ComfyUI
+0.38.x–0.40.x and 0.42.x–0.48.x.
 Wheel-only `audit` skips the ComfyUI version check. On Windows, supply
 `-ComfyUIRoot` even in `audit` mode.
 

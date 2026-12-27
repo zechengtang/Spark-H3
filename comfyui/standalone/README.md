@@ -1,46 +1,37 @@
-# ComfyUI Spark-H3 v0.2.1
+# ComfyUI Spark-H3
 
-Independent ComfyUI custom nodes for running Spark block-sparse attention with
-ComfyUI's native MiniMax-H3 model.
+This package installs independent Spark-H3 nodes for ComfyUI's native
+MiniMax-H3 model. Choose the archive for your GPU and operating system.
+It includes the node, installation tools and example workflows. Install
+ComfyUI and model weights separately.
 
-Spark-H3 accelerates MiniMax-H3 video generation by grouping similar
-tokens and correcting tail tokens through reweighting during sparse attention.
-It provides `fidelity`, `speed`, `custom`, and `dense` modes, supports KJNodes
-low-VRAM workflows, and lets dense warmup steps use the inherited, Kitchen,
-Sage, or PyTorch SDPA attention backend.
-
-The v0.1.3 Linux benchmark used ComfyUI 0.38.2 and the LightX2V 768p 8-step
-LoRA workflow at 1344×768, 345 frames, and 24 FPS. It used
-`topk_ratio=20%`, `warmup_steps=2`, and PyTorch SDPA for dense attention.
-
-| GPU | Fidelity vs. Dense | Speed vs. Dense |
-| --- | ---: | ---: |
-| RTX 3090 (SM86) | **2.42×** | **4.62×** |
-| RTX 4090 (SM89) | **2.37×** | **4.35×** |
-| RTX PRO 6000 Blackwell (SM120) | **2.05×** | **3.15×** |
-
-Additional Linux tests on RTX 3090 and RTX PRO 6000 Blackwell showed slightly
-higher speedup ratios with ComfyUI 0.39.2. ComfyUI 0.40.x uses the same
-comfy-kitchen 0.2.37 backend and is also supported.
+For published benchmarks see the
+[v0.2.1 release documentation](https://github.com/zechengtang/Spark-H3/blob/comfyui-v0.2.1/comfyui/standalone/README.md).
 
 ## Supported configuration
 
 - ComfyUI 0.38.x-0.40.x or 0.42.x-0.48.x with native MiniMax-H3 support
 - NVIDIA SM86 (GeForce RTX 30 series), SM89 (GeForce RTX 40 series), or SM120 GPU (GeForce RTX 50 series and
   RTX PRO 5000/6000 Blackwell)
-- PyTorch with CUDA 13.0 or newer and CUDA BF16 execution
-- Linux x86_64 or Windows x86_64
-- CPython 3.12+ for the bundled wheels, with `packaging>=24` installed
+- PyTorch CUDA 13.0 and CUDA BF16 execution
+- Linux x86_64 or Windows x86_64. Check the archive for the available builds.
 
-The installer selects an isolated `spark-h3-kitchen` implementation.
-ComfyUI keeps its own official `comfy-kitchen` dependency.
+The isolated `spark-h3-kitchen` package runs alongside ComfyUI's official
+`comfy-kitchen` dependency.
 Install or update dependencies with that ComfyUI release's `requirements.txt`.
 
 Model weights are not bundled. Use ComfyUI's native MiniMax-H3 model files.
 
 ## Installation
 
-[ComfyUI 中文安装指南](../INSTALL.zh-CN.md)
+This guide covers builds from the current source tree. They require `.2`
+backend wheels. The [v0.2.1 archives](https://github.com/zechengtang/Spark-H3/releases/tag/comfyui-v0.2.1)
+contain older wheels. Use their bundled installer and
+[versioned instructions](https://github.com/zechengtang/Spark-H3/blob/comfyui-v0.2.1/comfyui/standalone/README.md)
+if you use that release. For a source build, supply a matching new wheel
+or use the source build instructions below.
+
+Chinese instructions: [ComfyUI 中文安装指南](../INSTALL.zh-CN.md).
 
 The Comfy Registry package contains the node and workflows, without bundled
 backend wheels. When installed through ComfyUI Manager, its `install.py` runs
@@ -48,9 +39,9 @@ in the ComfyUI Python environment and selects the isolated spark-h3-kitchen
 wheel from the selected GitHub Release archive using the requested independent
 implementation, operating system, GPU architecture, and CUDA version.
 This requires access to GitHub Releases during installation. A matching local wheel can be
-supplied with `install.py --wheel` for offline installation.
+supplied with `install.py --offline --wheel` for offline installation.
 
-This release provides the following architecture-specific archives:
+The archive names identify the operating system, GPU architecture and CUDA version.
 
 | GPU | CUDA toolkit | Release archive |
 | --- | --- | --- |
@@ -61,29 +52,62 @@ This release provides the following architecture-specific archives:
 | SM120 (GeForce RTX 50 series; RTX PRO 5000/6000 Blackwell) | 13.0 | `ComfyUI-Spark-H3-<version>-windows-x86_64-sm120-cu130.zip` |
 | SM89 (GeForce RTX 40 series) | 13.0 | `ComfyUI-Spark-H3-<version>-windows-x86_64-sm89-cu130.zip` |
 
-Choose the archive for your operating system and GPU architecture. Spark-H3
-v0.2.1 reuses the prebuilt v0.2.0 wheels. All six archives include the default
-`spark-h3-kitchen` 0.2.37 wheel. All except Windows SM89 also include the
-optional 0.2.39 wheel. These packages keep ComfyUI's own `comfy-kitchen` intact.
+The installer prefers 0.2.45 when the host has `comfy-kitchen>=0.2.45`.
+On older hosts or when the version is unknown, it defaults to 0.2.37.
+An automatic reinstall keeps a compatible 0.2.45 backend already in use.
+Automatic selection can fall back to 0.2.37 when a local or release archive
+has only that matching wheel. Check `spark_h3_build.json` and `wheelhouse/`
+for the specific wheels in your ZIP. The installer checks the `.2` build suffix,
+the Python `query_anchors` and `reference_blocks` parameters and native
+`SPARK_SEP_VIDEO_ABI` support. It rejects older `.1` wheels.
 
-When upgrading from Spark-H3 v0.1.5 or earlier, the installer detects a legacy
-`comfy-kitchen` replacement whose version contains `+spark.h3...`. It first
-force-reinstalls the clean official package at the same public version with no
-dependency changes, verifies that the legacy marker is gone, and only then
-installs the isolated `spark-h3-kitchen` backend. An already-clean official
-package is left untouched.
+Stop ComfyUI and back up the old node directory outside `custom_nodes` before
+upgrading. Extract into a clean directory when possible. If you already extracted
+over an older release, the installer leaves recognized obsolete Spark wheels in
+place and selects bundled wheels only from the current manifest. New ZIPs include
+SHA-256 checksums. Extract a clean ZIP if any listed wheel is missing or damaged
+or an unknown wheel is present.
 
-SM86 wheels use the `+spark.h3.sm86.cu130.1` local version and compile for
-CUDA architecture `86`. SM89 wheels use the `+spark.h3.sm89.cu130.1` local version and contain code
+The installer keeps an official `comfy-kitchen` untouched. With an older
+replacement such as `0.2.36+spark.h3.sm120.cu130.1`, it first verifies the
+isolated backend, restores the exact public release (here 0.2.36) from your
+configured index, checks its import, then probes the backend again. If you
+also upgrade ComfyUI, install that release's requirements first.
+
+For offline upgrades, provision `packaging>=24` beforehand and use `--offline`
+with a matching bundled wheel or a local `--wheel`. Only users with a legacy
+replacement need an additional trusted official wheel matching its public
+version. Store that file outside the node's wheelhouse. For example, on Linux
+
+```bash
+python install.py --offline \
+  --official-kitchen-wheel /path/to/comfy_kitchen-0.2.36-cp312-abi3-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl
+```
+
+Offline mode disables dependency installation, online lookup and source
+fallback. `--skip-dependencies` skips only requirements.txt. Use regular wheel
+installations in the same Python environment, without editable installs,
+user-site packages or redirected install locations.
+
+If installation or a probe fails, the installer rolls back changes to the
+Kitchen packages. Keep the reported backup directory if recovery is interrupted.
+The backup excludes unrelated dependencies and manually extracted node files.
+Restore the old node directory separately when reverting the node itself. A
+forced termination or power loss can prevent automatic recovery.
+
+SM86 wheels use the `+spark.h3.sm86.cu130.2` local version and compile for
+CUDA architecture `86`. SM89 wheels use the `+spark.h3.sm89.cu130.2` local version and contain code
 compiled for CUDA architecture `89`. SM120 wheels use
-`+spark.h3.sm120.cu130.1` and compile for `120f`. The installer rejects a wheel
+`+spark.h3.sm120.cu130.2` and compile for `120f`. The installer rejects a wheel
 for a different architecture. On a newer PyTorch CUDA runtime, it tries the
 packaged cu130 wheel and checks the native entry point after installation.
 
 The archive and its `spark_h3_build.json` also encode the target platform.
 Linux packages accept `linux_x86_64` or compatible manylinux wheel tags;
 Windows packages accept only `win_amd64`. A package built for the other OS is
-rejected before backend installation.
+rejected before backend installation. The Windows CUDA 13.0 packages have been
+validated independently on SM89 and SM120 hardware.
+The Linux SM86 CUDA 13.0 package has been validated on an RTX 3090.
 
 Do not mix the architecture-specific backend versions or CUDA archives.
 
@@ -96,6 +120,24 @@ cd /path/to/ComfyUI/custom_nodes
 unzip /path/to/ComfyUI-Spark-H3-<version>-linux-x86_64-sm120-cu130.zip  # SM120 example
 /path/to/ComfyUI/.venv/bin/python ComfyUI-Spark-H3/install.py
 ```
+
+For the official Windows portable package, open PowerShell in
+`ComfyUI_windows_portable` and run:
+
+```powershell
+.\python_embeded\python.exe .\ComfyUI\custom_nodes\ComfyUI-Spark-H3\install.py
+```
+
+If an older package reports `ModuleNotFoundError: No module named 'package_manager'`,
+use this compatibility command from the same directory:
+
+```powershell
+.\python_embeded\python.exe -c "import sys, runpy; d=r'.\ComfyUI\custom_nodes\ComfyUI-Spark-H3'; sys.path.insert(0, d); sys.argv=[d+r'\install.py']; runpy.run_path(sys.argv[0], run_name='__main__')"
+```
+
+The portable interpreter's `._pth` isolation omits the script directory. This
+command adds it only for the current process; no edits to `python*._pth` are
+needed. The current installer handles this path automatically.
 
 The installer prefers `uv` on PATH, then the target Python's `uv` module,
 then its existing `pip`. uv operations explicitly target the ComfyUI Python.
@@ -122,12 +164,11 @@ attention after installation.
 A successful install does not establish full workflow or performance
 compatibility on the newer runtime.
 
-All supported versions use the 0.2.37 Spark implementation by default. If your archive
-includes the 0.2.39 wheel, you can select it with the following command.
+An explicit selection requires the requested version. To require 0.2.45, run
 
 ```bash
 /path/to/ComfyUI/.venv/bin/python ComfyUI-Spark-H3/install.py \
-  --kitchen-implementation 0.2.39
+  --kitchen-implementation 0.2.45
 ```
 
 This option names the upstream source baseline used by the isolated
@@ -167,7 +208,7 @@ core Spark-H3 node does not.
 To install a wheel supplied out of band:
 
 ```bash
-python install.py --wheel /path/to/spark_h3_kitchen-0.2.37+spark.h3.sm120.cu130.1-*.whl
+python install.py --wheel /path/to/spark_h3_kitchen-0.2.37+spark.h3.sm120.cu130.2-*.whl
 ```
 
 ## Nodes
@@ -177,37 +218,10 @@ python install.py --wheel /path/to/spark_h3_kitchen-0.2.37+spark.h3.sm120.cu130.
 - **MiniMax H3 Spark Attention (SM120)**
 - **MiniMax H3 Sol Attention (Official Compatibility)**
 
-The Sol compatibility node exposes `chunk_path=chunked` (default) for the
-official H3 chunked producer, or `none` for native H3 QKV projection followed
-by the official non-chunked Sol attention override. Both retain the official
-schedule and sink policy.
-
-Spark's optional `chunk_path=drop_k` requires a separately built split producer
-and the `_C.spark_attn_chunked_core` entry point in `spark_h3_kitchen`.
-See the [build instructions](../../docs/spark_chunked.md) for the matching
-source, backend and producer. The default `chunk_path=none` needs no producer.
-
-Spark defaults to legacy midpoint directions, FP32 global anchors, exact
-key-block budgets, query-granularity tails, and `q_reuse_k` reblocking.
-
-Spark-H3 v0.2.1 defaults to `sparse_scope=joint-video` for new nodes and
-calls that omit the parameter. Existing workflows and API calls keep explicit
-`target-video` settings. To enable joint sparsity for a saved Ref2VA workflow,
-select `joint-video` and save the workflow.
-
-The optional `sparse_scope=target-video` setting keeps reference videos exact
-and sparsifies only the target video. For Ref2VA, `sparse_scope=joint-video` places multi-timestep `ref_img`
-rows and target-video rows in one shared sparse domain with joint Reblock,
-Top-K, and Reweight, while text and audio remain exact. If no visual reference
-is present, it automatically uses the original target-only layout and direct-output path. Prefer
-`topk_ratio` for `joint-video`; a fixed `topk_blocks` value covers a smaller
-fraction after reference blocks are added.
-
-`producer_chunk` is an optional Spark-node setting for the number of tokens
-handled by each Q/K/V producer chunk. It defaults to `16384` and must be a
-positive multiple of 64. Smaller chunks may lower temporary producer memory
-but add chunk-call overhead. It is a Python runtime setting and does not
-require rebuilding the bundled wheel.
+Use the Spark node whose architecture matches the installed wheel.
+The current source adds `sep-video` and migrates old `target-video`
+settings to `joint-video`. Back up saved workflows before opening
+them with a new node version. No extra producer library is required.
 
 ## Example workflows
 
@@ -223,12 +237,8 @@ The package keeps five examples under `workflows/`:
   installed `LBH-123-AI/Comfyui_Minimax_h3_latent_Upscaler` node and LBH
   upscaler checkpoint).
 
-All five explicitly store `reblock_layout=q_reuse_k` and default to the
-official `minimax_h3_video_vae_fp16.safetensors`. They also use
-`topk_mode=topk_ratio`. The native, LightX2V, Larryvrh, and DMAD examples use
-20%; LBH uses the Diffusers-side `h3_lbh` default of 10% on its three-step
-high-resolution pass. Optional LoRAs and third-party nodes are never installed
-silently by Spark-H3.
+All five examples use the official `minimax_h3_video_vae_fp16.safetensors`.
+Install any optional LoRAs and third-party nodes separately.
 
 The published Larryvrh weight must be converted once before loading that
 workflow. The converter and its small projection asset are included in this
@@ -246,12 +256,12 @@ python convert_larryvrh_lora_comfyui.py \
 From this custom-node directory:
 
 ```bash
-python kernel_builder.py --kitchen-implementation 0.2.37 --output-dir wheelhouse
-python kernel_builder.py --kitchen-implementation 0.2.39 --output-dir wheelhouse
+python kernel_builder.py --kitchen-implementation 0.2.37 --output-dir ../spark-wheels
+python kernel_builder.py --kitchen-implementation 0.2.45 --output-dir ../spark-wheels
 ```
 
 The builder pins the selected upstream revision, applies the bundled Spark
 patch, marks a default release wheel as either
-`0.2.37+spark.h3.sm120.cu130.1` or `0.2.39+...`, and
+`0.2.37+spark.h3.sm120.cu130.2` or `0.2.45+spark.h3.sm120.cu130.2`, and
 compiles only the selected architecture. One custom-node ZIP can contain both
 wheels and the installer chooses the requested implementation family.

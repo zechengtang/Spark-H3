@@ -13,13 +13,17 @@ It supports ComfyUI 0.38.x–0.40.x and 0.42.x–0.48.x. The Registry package
 requires Python 3.12 or newer. The [metadata template](../comfyui/standalone/pyproject.toml.in)
 contains the node description, including the historical v0.1.3 Linux benchmarks.
 
+For current source builds, prepare fresh `.2` backend wheels for 0.2.37
+and 0.2.45. The v0.2.1 release predates the dual-anchor ABI. Use a new
+release tag for compatible archives before publishing a new node version.
+
 ## Build a local preview
 
-Run this from the repository root to inspect a build for 0.2.1. This command
-does not publish anything.
+Run this from the repository root to inspect a local development build.
+This example checks packaging only and does not publish a release.
 
 ```bash
-VERSION=0.2.1
+VERSION=0.2.2.dev3
 python tools/build_comfyui_package.py \
   --registry \
   --version "$VERSION" \
@@ -35,8 +39,8 @@ under `dist/registry/` before preparing a new version.
 - `ComfyUI-Spark-H3/pyproject.toml` contains the node ID, version, publisher
   and ComfyUI compatibility range.
 - `ComfyUI-Spark-H3/spark_h3_build.json` records `backend_release_tag`.
-  For this preview it should read `comfyui-v0.2.1`.
-- `ComfyUI-Spark-H3-0.2.1-registry.zip` contains the package files at its
+  For this preview it should read `comfyui-v0.2.2.dev3`.
+- `ComfyUI-Spark-H3-0.2.2.dev3-registry.zip` contains the package files at its
   root, with 15 workflows and no bundled wheels.
 
 ## Publish a new version
