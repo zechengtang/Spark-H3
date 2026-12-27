@@ -7,6 +7,8 @@ import os
 
 import torch
 
+from .reblock_workspace import fp32_bmm, fp32_scratch
+
 
 def hilbert_distances_3d(coordinates: torch.Tensor, bits: int) -> torch.Tensor:
     """Return Skilling Hilbert distances for integer ``[N, 3]`` coordinates."""
@@ -151,7 +153,8 @@ def _weighted_outer(samples: torch.Tensor, weights: torch.Tensor) -> torch.Tenso
     if weights.shape != flat.shape[:2]:
         raise ValueError("moment weights do not match the sampled tokens")
     weighted = flat * weights.to(device=flat.device, dtype=torch.float32).unsqueeze(-1)
-    moment = torch.bmm(flat.transpose(1, 2), weighted)
+    # This moment escapes to the caller and must not alias reusable storage.
+    moment = fp32_bmm(flat.transpose(1, 2), weighted)
     return moment.reshape(*samples.shape[:-2], samples.shape[-1], samples.shape[-1])
 
 
@@ -187,7 +190,8 @@ def estimate_noncentered_second_moment(
         elif not bool(in_range):
             raise ValueError("sample_indices must be a nonempty in-range vector")
         selected = samples.index_select(-2, indices).float()
-        moment = torch.matmul(selected.transpose(-1, -2), selected) / indices.numel()
+        product = fp32_bmm(selected.transpose(-1, -2), selected, slot="m2")
+        moment = product / indices.numel()
         return moment, {
             "estimator": estimator,
             "sample_count": int(indices.numel()),
@@ -197,8 +201,6 @@ def estimate_noncentered_second_moment(
             "accumulation_dtype": "float32",
         }
 
-    flat = samples.float().reshape(-1, tokens, dim)
-    batch = flat.shape[0]
     if estimator.startswith("flat64_midpoint_"):
         per_block = int(estimator.rsplit("_", 1)[1])
         indices, weights = flat64_midpoint_sample_indices(
@@ -216,15 +218,18 @@ def estimate_noncentered_second_moment(
             "accumulation_dtype": "float32",
         }
 
+    flat = samples.float().reshape(-1, tokens, dim)
+    batch = flat.shape[0]
     if estimator in ("flat64_block_mean", "flat64_mean_diag"):
         moment = torch.zeros((batch, dim, dim), device=samples.device, dtype=torch.float32)
         approximate_diag = torch.zeros((batch, dim), device=samples.device, dtype=torch.float32)
+        product = fp32_scratch(flat, (batch, dim, dim), "m2")
         for start in range(0, tokens, 64):
             block = flat[:, start : min(start + 64, tokens)]
             block_length = block.shape[1]
             mean = block.mean(dim=1)
             weight = block_length / tokens
-            moment.add_(torch.bmm(mean.unsqueeze(2), mean.unsqueeze(1)), alpha=weight)
+            moment.add_(fp32_bmm(mean.unsqueeze(2), mean.unsqueeze(1), out=product), alpha=weight)
             approximate_diag.add_(mean.square(), alpha=weight)
         diagnostics = {
             "estimator": estimator,
@@ -266,9 +271,10 @@ def estimate_noncentered_second_moment(
     if type(full_chunk_size) is not int or full_chunk_size < 1:
         raise ValueError("full_chunk_size must be a positive integer")
     moment = torch.zeros((batch, dim, dim), device=samples.device, dtype=torch.float32)
+    product = fp32_scratch(flat, (batch, dim, dim), "m2")
     for start in range(0, tokens, full_chunk_size):
         chunk = flat[:, start : min(start + full_chunk_size, tokens)]
-        moment.add_(torch.bmm(chunk.transpose(1, 2), chunk))
+        moment.add_(fp32_bmm(chunk.transpose(1, 2), chunk, out=product))
     moment.div_(tokens)
     return moment.reshape(*samples.shape[:-2], dim, dim), {
         "estimator": estimator,
@@ -304,6 +310,14 @@ def factor_noncentered_second_moment(
         eigenvalues, eigenvectors = torch.linalg.eigh(symmetric)
         factor = eigenvectors * eigenvalues.clamp_min(0.0).sqrt().unsqueeze(-2)
     return factor.reshape(*moment.shape)
+
+
+def _sampled_moment(flat: torch.Tensor) -> torch.Tensor:
+    # Finish symmetrization into independent storage before the peer reuses
+    # the same Gram buffer. Only the small [batch*heads, D, D] product is cached.
+    gram = fp32_bmm(flat.transpose(1, 2), flat, slot="m2")
+    gram.div_(flat.shape[1])
+    return 0.5 * (gram + gram.transpose(1, 2))
 
 
 def batched_cross_metric_factors(
@@ -356,10 +370,8 @@ def batched_cross_metric_factors(
     )
     if key_centered:
         key_flat = key_flat - key_flat.mean(dim=1, keepdim=True)
-    query_moment = torch.bmm(query_flat.transpose(1, 2), query_flat) / count
-    key_covariance = torch.bmm(key_flat.transpose(1, 2), key_flat) / count
-    query_moment = 0.5 * (query_moment + query_moment.transpose(1, 2))
-    key_covariance = 0.5 * (key_covariance + key_covariance.transpose(1, 2))
+    query_moment = _sampled_moment(query_flat)
+    key_covariance = _sampled_moment(key_flat)
     query_trace = query_moment.diagonal(dim1=-2, dim2=-1).sum(-1) / dim
     key_trace = key_covariance.diagonal(dim1=-2, dim2=-1).sum(-1) / dim
     if key_uncentered_trace is not None:
@@ -413,8 +425,7 @@ def batched_noncentered_metric_factor(
     batch_shape = selected.shape[:-2]
     count, dim = selected.shape[-2:]
     flat = selected.reshape(-1, count, dim)
-    moment = torch.bmm(flat.transpose(1, 2), flat) / count
-    moment = 0.5 * (moment + moment.transpose(1, 2))
+    moment = _sampled_moment(flat)
     trace = moment.diagonal(dim1=-2, dim2=-1).sum(-1) / dim
     moment.diagonal(dim1=-2, dim2=-1).add_(ridge_epsilon * trace[:, None])
     if metric_factor_method() == "cholesky":

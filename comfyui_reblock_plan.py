@@ -67,7 +67,15 @@ def _enable_local_imports() -> None:
         sys.path.insert(0, node_dir)
 
 
+if __package__:
+    from .h3_sparse_attention.reblock_workspace import with_reblock_workspace
+else:
+    _enable_local_imports()
+    from h3_sparse_attention.reblock_workspace import with_reblock_workspace
+
+
 @torch.no_grad()
+@with_reblock_workspace
 def build_comfy_reblock_permutations(controller, query_bthd, key_bthd, layout):
     if layout.role_sizes is not None:
         return _build_separate_permutations(controller, query_bthd, key_bthd, layout)

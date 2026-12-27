@@ -128,6 +128,7 @@ def test_standalone_package_is_small_complete_and_importable(tmp_path):
     assert 'range(0, tokens, producer_chunk)' in node_source
     assert not (package / "comfyui_ref2va.py").exists()
     assert (package / "h3_sparse_attention/landmark_tree_v2.py").is_file()
+    assert (package / "h3_sparse_attention/reblock_workspace.py").is_file()
     assert not (package / "h3_sparse_attention/spark_reweight_sm89.py").exists()
     assert not (package / "h3_sparse_attention/processor.py").exists()
     assert not (package / "h3_sparse_attention/spark_integration.py").exists()

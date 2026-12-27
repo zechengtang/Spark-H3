@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import math
 from collections import Counter
+from contextlib import nullcontext
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -795,12 +796,11 @@ def _sol_attention(controller, q, k, v, layout, layer, *, return_bthd=False,
     else:
         controller.head_topk_budget = None
     if cfg.sol_landmark_preprocess or cfg.sol_route_topk_ratio is not None:
+        from .reblock_workspace import reblock_workspace
         from .spark_integration import spark_attention, spark_attention_bthd
-        if inputs_bthd:
-            return spark_attention_bthd(
-                controller, q, k, v, layout, layer, return_bthd=return_bthd
-            )
-        return spark_attention(controller, q, k, v, layout, layer, return_bthd=return_bthd)
+        run = spark_attention_bthd if inputs_bthd else spark_attention
+        with reblock_workspace(controller) if cfg.sol_landmark_preprocess else nullcontext():
+            return run(controller, q, k, v, layout, layer, return_bthd=return_bthd)
     q, k, v = (x.permute(0, 2, 1, 3).contiguous() for x in (q, k, v))
     sink_start = layout.video_tokens
     sink_tokens = layout.sequence_length - sink_start

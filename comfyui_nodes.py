@@ -13,6 +13,8 @@ import logging
 import json
 import math
 import os
+import weakref
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -419,6 +421,29 @@ def _make_spark_layout(
     )
 
 
+def _layout_ref(layout) -> Callable[[], object | None]:
+    try:
+        return weakref.ref(layout)
+    except TypeError:
+        # Some third-party layout containers do not support weak references.
+        return lambda: layout
+
+
+@dataclass
+class _LayoutCacheEntry:
+    packed: ComfyPackedLayout
+    source_ref: Callable[[], object | None]
+    segments: tuple
+
+    def matches(self, layout) -> bool:
+        # Window ids can be recycled. Native layouts keep coordinates fixed
+        # for the lifetime of an unchanged segment table.
+        return (
+            self.source_ref() is layout
+            and self.segments == tuple(map(tuple, getattr(layout, "segments", ())))
+        )
+
+
 @dataclass
 class _RunState:
     steps: int
@@ -430,7 +455,7 @@ class _RunState:
     sparse_scope: str = _DEFAULT_SPARSE_SCOPE
     producer_chunk: int = _PRODUCER_CHUNK
     previous_sigma: float | None = None
-    layout_cache: dict[tuple[int, int, str, str], ComfyPackedLayout] = field(
+    layout_cache: dict[tuple[int, int, str, str], _LayoutCacheEntry] = field(
         default_factory=dict
     )
 
@@ -553,12 +578,15 @@ class _RunState:
     def spark_layout(self, layout, sequence_length: int, device: torch.device):
         key = (id(layout), sequence_length, str(device), self.sparse_scope)
         cached = self.layout_cache.get(key)
-        if cached is None:
-            cached = _make_spark_layout(
-                layout, sequence_length, device, self.sparse_scope
-            )
-            self.layout_cache[key] = cached
-        return cached
+        if cached is not None and cached.matches(layout):
+            return cached.packed
+        packed = _make_spark_layout(layout, sequence_length, device, self.sparse_scope)
+        self.layout_cache[key] = _LayoutCacheEntry(
+            packed=packed,
+            source_ref=_layout_ref(layout),
+            segments=tuple(map(tuple, layout.segments)),
+        )
+        return packed
 
 
 class _ActivationLog:

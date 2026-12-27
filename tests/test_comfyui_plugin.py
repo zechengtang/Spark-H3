@@ -538,6 +538,61 @@ def test_ref2va_mixed_image_video_layout_sparsifies_only_reference_video():
     )
 
 
+@pytest.mark.parametrize("scope", ["joint-video", "sep-video"])
+def test_spark_layout_reuses_static_layout_but_refreshes_changed_segments(scope):
+    state = _RunState.create(4, 0.0, 0.2, sparse_scope=scope)
+    device = torch.device("cpu")
+    positions = torch.zeros(8, 3, dtype=torch.long)
+    positions[:, 0] = torch.arange(8)
+    native = SimpleNamespace(
+        segments=[(0, 2, "text"), (2, 8, "video")], position_ids=positions
+    )
+    state.begin_evaluation({})
+    first = state.spark_layout(native, 8, device)
+    assert first.video_start == 2
+    positions[0, 0] = 42  # A text coordinate does not affect video packing.
+    state.begin_evaluation({})
+    assert state.spark_layout(native, 8, device) is first
+
+    native.segments[:] = [(0, 4, "text"), (4, 8, "video")]
+    state.begin_evaluation({})
+    updated = state.spark_layout(native, 8, device)
+    assert updated.video_start == 4 and updated.video_tokens == 4
+    assert updated.permutation.tolist() == [4, 5, 6, 7, 0, 1, 2, 3]
+    assert state.spark_layout(native, 8, device) is updated
+    assert state.controller.evaluation_index == 2
+
+
+def test_spark_layout_checks_identity_for_recycled_window_id(monkeypatch):
+    # Simulate CPython recycling a previous window's id without depending on GC.
+    monkeypatch.setattr("comfyui_nodes.id", lambda _: 42, raising=False)
+    state = _RunState.create(4, 0.0, 0.2)
+    device = torch.device("cpu")
+
+    class NativeLayout:
+        def __init__(self):
+            self.segments = [(0, 2, "ref_img"), (2, 6, "video")]
+            self.position_ids = torch.zeros(6, 3, dtype=torch.long)
+            self.position_ids[2:, 0] = torch.arange(2, 6)
+
+    native = NativeLayout()
+    state.begin_evaluation({})
+    first = state.spark_layout(native, 6, device)
+    assert first.video_tokens == 4
+
+    # Even identical metadata must not turn a different object into a hit.
+    other = NativeLayout()
+    state.begin_evaluation({})
+    assert state.spark_layout(other, 6, device) is not first
+
+    window = NativeLayout()
+    window.position_ids[1, 0] = 1  # The reference now spans two frames.
+    state.begin_evaluation({})
+    updated = state.spark_layout(window, 6, device)
+    assert updated.video_tokens == 6 and updated.video_start is None
+    assert updated.grid == (6, 1, 1)
+
+
 def test_run_state_uses_comfy_model_evaluation_count_and_resets():
     state = _RunState.create(20, 0.1, 0.1)
     assert state.steps == 20

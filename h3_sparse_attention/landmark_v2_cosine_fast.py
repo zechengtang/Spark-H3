@@ -100,7 +100,8 @@ def fused_cosine_scores(samples,directions,mode='tf32x3',block_m=64):
     if not (samples.is_cuda and samples.is_contiguous() and samples.shape[-1]==128
             and d.shape[1]<=32):
         from .landmark_v2_cosine import unit
-        return torch.bmm(unit(samples),d.transpose(1,2))
+        from .reblock_workspace import fp32_bmm
+        return fp32_bmm(unit(samples), d.float().transpose(1, 2))
     batch,n,_=samples.shape
     s=d.shape[1]
     out=torch.empty((batch,n,s),device=samples.device,dtype=torch.float32)
@@ -310,17 +311,14 @@ def build_cosine_directions(centers, weights, child_capacities, *, return_partit
 
 def _build_cosine_directions_unbatched(centers,weights,child_capacities, *, return_partition=False):
     """One launch per binary-tree depth; two raw weighted-mean updates per node."""
+    from .landmark_v2_cosine import _cosine_distances
     from .landmark_v2_cosine_triton import fused_unit128
     batch,landmarks,dim=centers.shape
     children=len(child_capacities)
     internal=children-1
     assert 16 <= landmarks <= 256 and dim==128 and 2 <= children <= 64
     normalized=fused_unit128(centers)
-    if landmarks > 128:
-        distance=torch.bmm(normalized,normalized.transpose(1,2))
-        torch.sub(1, distance, out=distance)
-    else:
-        distance=1-torch.bmm(normalized,normalized.transpose(1,2))
+    distance = _cosine_distances(normalized)
     storage_nodes = 2*children-1
     active=torch.empty((batch,storage_nodes,landmarks),device=centers.device,dtype=torch.int32)
     active[:,0].copy_(weights)

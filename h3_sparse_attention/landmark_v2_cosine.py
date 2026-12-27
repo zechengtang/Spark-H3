@@ -7,6 +7,8 @@ import os
 
 import torch
 
+from .reblock_workspace import fp32_bmm
+
 
 _CAPACITY_CACHE = {}
 
@@ -32,9 +34,17 @@ def unit(x):
     return x / x.norm(dim=-1, keepdim=True).clamp_min(1e-12)
 
 
+def _cosine_distances(normalized):
+    """Internal FP32 seed distances, consumed before the next proxy fit."""
+    distance = fp32_bmm(normalized, normalized.transpose(1, 2), slot="cosine_distance")
+    if distance.requires_grad:
+        return 1 - distance
+    return torch.sub(1, distance, out=distance)
+
+
 def cosine_split_scores(samples, left, right):
     """Positive prefers right; d_cos(x,left)-d_cos(x,right)."""
-    return torch.bmm(unit(samples), (unit(right) - unit(left)).transpose(1, 2))
+    return fp32_bmm(unit(samples), (unit(right) - unit(left)).transpose(1, 2))
 
 
 def cosine_proxy_scores_reference(samples, centers, weights, child_capacities):
@@ -42,7 +52,7 @@ def cosine_proxy_scores_reference(samples, centers, weights, child_capacities):
     x = centers.float()
     batch, landmarks, dim = x.shape
     normalized = unit(x)
-    distance = 1 - torch.bmm(normalized, normalized.transpose(1, 2))
+    distance = _cosine_distances(normalized)
     upper = torch.ones((landmarks, landmarks), device=x.device, dtype=torch.bool).triu(1)
     active = weights.long().unsqueeze(1)
     ranges = [(0, len(child_capacities))]
@@ -76,8 +86,8 @@ def cosine_proxy_scores_reference(samples, centers, weights, child_capacities):
             take = torch.minimum((lc[None, :, None] - before).clamp_min(0), ordered)
             lw = torch.zeros_like(active).scatter(2, order, take)
             rw = active - lw
-            left = torch.bmm(lw.float(), x) / lc[None, :, None]
-            right = torch.bmm(rw.float(), x) / rc[None, :, None]
+            left = fp32_bmm(lw.float(), x) / lc[None, :, None]
+            right = fp32_bmm(rw.float(), x) / rc[None, :, None]
         all_scores.append(cosine_split_scores(samples, left, right))
         active = torch.stack((lw, rw), dim=2).reshape(batch, nodes * 2, landmarks)
         ranges = [(a,b) for s,e in ranges for a,b in ((s,(s+e)//2),((s+e)//2,e)) if b-a > 1]
@@ -139,7 +149,7 @@ def _cosine_proxy_scores_cuda(samples, centers, weights, child_capacities, norma
     x = centers.float().contiguous()
     batch, landmarks, dim = x.shape
     normalized = normalize(x)
-    distance = 1 - torch.bmm(normalized, normalized.transpose(1, 2))
+    distance = _cosine_distances(normalized)
     active = weights.long().unsqueeze(1).contiguous()
     ranges = [(0, len(child_capacities))]
     directions = []
@@ -157,7 +167,7 @@ def _cosine_proxy_scores_cuda(samples, centers, weights, child_capacities, norma
         lc, rc = capacities
         current_direction = direction(left, right) if fused_means else None
         for _ in range(2):
-            scores = torch.bmm(normalized, (current_direction if fused_means else direction(left, right)).transpose(1,2)).transpose(1,2)
+            scores = fp32_bmm(normalized, (current_direction if fused_means else direction(left, right)).transpose(1,2)).transpose(1,2)
             order = scores.argsort(dim=2, stable=True)
             if fused_means:
                 lw, rw, lf, rf = partition_weights(active, order, lc, float_output=True)
@@ -165,12 +175,12 @@ def _cosine_proxy_scores_cuda(samples, centers, weights, child_capacities, norma
                 lw, rw = partition_weights(active, order, lc)
             # Preserve the reference GEMM shapes and raw mean arithmetic.
             if fused_means:
-                left_sum = torch.bmm(lf, x)
-                right_sum = torch.bmm(rf, x)
+                left_sum = fp32_bmm(lf, x)
+                right_sum = fp32_bmm(rf, x)
                 current_direction = direction(left_sum, right_sum, lc, rc)
             else:
-                left = torch.bmm(lw.float(), x) / lc[None,:,None]
-                right = torch.bmm(rw.float(), x) / rc[None,:,None]
+                left = fp32_bmm(lw.float(), x) / lc[None,:,None]
+                right = fp32_bmm(rw.float(), x) / rc[None,:,None]
         directions.append(current_direction if fused_means else direction(left, right))
         active = torch.stack((lw,rw), dim=2).reshape(batch,nodes*2,landmarks)
         ranges = [(a,b) for s,e in ranges for a,b in ((s,(s+e)//2),((s+e)//2,e)) if b-a>1]
@@ -180,5 +190,5 @@ def _cosine_proxy_scores_cuda(samples, centers, weights, child_capacities, norma
     normalized_samples = normalize(samples)
     # Keep the original 1/2/4-column GEMM shapes: a merged 7-column GEMM can
     # change FP32 rounding enough to move exact-capacity boundaries at group1.
-    return torch.cat([torch.bmm(normalized_samples,d.transpose(1,2)) for d in directions],dim=-1).contiguous()
+    return torch.cat([fp32_bmm(normalized_samples,d.transpose(1,2)) for d in directions],dim=-1).contiguous()
 

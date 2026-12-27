@@ -57,6 +57,10 @@ X_Q=Q L_K,\qquad X_K=K L_Q,
 
 M2 并非用所有 token 直接构造：当前入口沿全局 Hilbert 顺序取均匀 midpoint 样本，样本数为完整 64-token video 块数。这与下面“每个树节点的 32 个 landmarks”是两套不同采样。
 
+在 Diffusers 和 ComfyUI 的推理路径中，M2 和余弦距离的 FP32 矩阵乘法显式指定 `out=`，避免外层 autocast 降低计算精度。控制器分别复用 Gram 矩阵和 landmark 间距离矩阵的临时缓冲区。Q 和 K 顺序使用同一个 Gram 缓冲区，已生成的因子有独立存储。缓冲区按需扩容，随控制器缓存清空而释放。CUDA Graph 捕获时由图自身管理临时存储。
+
+这项保护不改变特征投影、融合打分核或 Top-K 的既定精度，也不改变 Cholesky 分解的异常处理。
+
 **flat 指树的初始 token 顺序；它不意味着 M2 采样也必须使用 flat。** 原始 attention Q/K/V 不被替换成变换后的特征。
 
 ## 3. 如何递归生成 64-token 块？

@@ -79,6 +79,7 @@ REBLOCK_RUNTIME_FILES = (
     "landmark_v2_terminal.py",
     "mahalanobis_kmeans.py",
     "reblock_hierarchy.py",
+    "reblock_workspace.py",
 )
 WORKFLOWS = (
     "spark_h3_vdn8_14p4s_t2va.json",

@@ -13,6 +13,9 @@ import triton.language as tl
 
 from triton.language.extra.cuda import libdevice
 
+from .landmark_v2_cosine import _cosine_distances, unit
+from .reblock_workspace import fp32_bmm
+
 
 @triton.jit
 def _max_score(X, CENTERS, ACTIVE, OUT, INDICES, N: tl.constexpr, K: tl.constexpr,
@@ -67,7 +70,7 @@ def max_support_scores_indexed(source, indices, normalized_centers, active):
 
 def max_support_scores_reference(samples, normalized_centers, active):
     x = samples.float()
-    z = torch.bmm(x, normalized_centers.float().transpose(1, 2))
+    z = fp32_bmm(x, normalized_centers.float().transpose(1, 2))
     z = z / x.norm(dim=-1, keepdim=True).clamp_min(1e-12)
     children = (active.shape[1]+1)//2
     return torch.stack([
@@ -79,12 +82,11 @@ def max_support_scores_reference(samples, normalized_centers, active):
 
 def reference_proxy_partition(centers, weights, child_capacities):
     """Independent PyTorch stable weighted proxy fit, retaining all tree nodes."""
-    from .landmark_v2_cosine import unit
     x = centers.float()
     b, k, d = x.shape
     f = len(child_capacities)
     normalized = unit(x)
-    distances = 1-torch.bmm(normalized, normalized.transpose(1, 2))
+    distances = _cosine_distances(normalized)
     upper = torch.ones((k, k), device=x.device, dtype=torch.bool).triu(1)
     active = torch.zeros((b, 2*f-1, k), device=x.device, dtype=torch.int32)
     active[:, 0] = weights
@@ -106,15 +108,15 @@ def reference_proxy_partition(centers, weights, child_capacities):
         lc = torch.tensor([sum(child_capacities[a:(a+e)//2]) for a,e in ranges], device=x.device)
         rc = torch.tensor([sum(child_capacities[(a+e)//2:e]) for a,e in ranges], device=x.device)
         for _ in range(2):
-            scores = torch.bmm(normalized, (unit(right)-unit(left)).transpose(1,2)).transpose(1,2)
+            scores = fp32_bmm(normalized, (unit(right)-unit(left)).transpose(1,2)).transpose(1,2)
             order = scores.argsort(dim=2, stable=True)
             ordered = w.gather(2, order)
             before = ordered.cumsum(2)-ordered
             take = torch.minimum((lc[None,:,None]-before).clamp_min(0), ordered)
             lw = torch.zeros_like(w).scatter(2, order, take)
             rw = w-lw
-            left = torch.bmm(lw.float(), x)/lc[None,:,None]
-            right = torch.bmm(rw.float(), x)/rc[None,:,None]
+            left = fp32_bmm(lw.float(), x)/lc[None,:,None]
+            right = fp32_bmm(rw.float(), x)/rc[None,:,None]
         for n in range(nodes):
             active[:, 2*(offset+n)+1] = lw[:, n]
             active[:, 2*(offset+n)+2] = rw[:, n]

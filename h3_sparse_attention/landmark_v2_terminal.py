@@ -7,6 +7,9 @@ from functools import lru_cache
 
 import torch
 
+from .landmark_v2_cosine import _cosine_distances
+from .reblock_workspace import fp32_bmm
+
 
 @lru_cache(maxsize=256)
 def split_topology(capacities):
@@ -50,9 +53,12 @@ def _normalize_proxy_controls(proxy_iterations, seed_rule, update_rule):
     return proxy_iterations, seed_rule, update_rule
 
 
-def _weighted_medoid(x, pair_distances, side_weight):
+def _weighted_medoid(x, pair_distances, side_weight, *, cosine=False):
     """Return a deterministic weighted medoid for each batched proxy node."""
-    objective = torch.einsum("bij,bj->bi", pair_distances, side_weight.float())
+    if cosine:
+        objective = fp32_bmm(pair_distances, side_weight.float().unsqueeze(-1)).squeeze(-1)
+    else:
+        objective = torch.einsum("bij,bj->bi", pair_distances, side_weight.float())
     objective = objective.masked_fill(side_weight <= 0, float("inf"))
     selected = objective.argmin(-1)
     batch = torch.arange(x.shape[0], device=x.device)
@@ -74,7 +80,9 @@ def node_split_reference(samples, original, centers, weights, capacities, *,
     x = centers.float()
     unit = x / x.norm(dim=-1,keepdim=True).clamp_min(1e-12)
     token_unit = samples.float() / samples.float().norm(dim=-1,keepdim=True).clamp_min(1e-12)
-    distances = (1-torch.bmm(unit,unit.transpose(1,2)) if distance == "cosine" else
+    cosine = distance == "cosine"
+    mean_bmm = fp32_bmm if cosine else torch.bmm
+    distances = (_cosine_distances(unit) if cosine else
                  x.square().sum(-1)[:,:,None]+x.square().sum(-1)[:,None,:]-2*torch.bmm(x,x.transpose(1,2)))
     upper = torch.ones(x.shape[1],x.shape[1],device=x.device,dtype=torch.bool).triu(1)
     active_weights = [weights.long()]
@@ -103,7 +111,7 @@ def node_split_reference(samples, original, centers, weights, capacities, *,
         assignment_rounds = max(1, proxy_iterations)
         for iteration in range(assignment_rounds):
             direction = right/right.norm(dim=-1,keepdim=True).clamp_min(1e-12)-left/left.norm(dim=-1,keepdim=True).clamp_min(1e-12)
-            delta = (torch.bmm(unit,direction[:,:,None]).squeeze(-1) if distance == "cosine" else
+            delta = (fp32_bmm(unit,direction[:,:,None]).squeeze(-1) if cosine else
                      torch.bmm(x,(2*(right-left))[:,:,None]).squeeze(-1)
                      + (left.square().sum(-1)-right.square().sum(-1))[:,None])
             order = delta.argsort(dim=1,stable=True)
@@ -114,11 +122,11 @@ def node_split_reference(samples, original, centers, weights, capacities, *,
             rw = weight-lw
             if iteration < proxy_iterations:
                 if update_rule == "mean":
-                    left = torch.bmm(lw.float()[:,None],x).squeeze(1)/lc
-                    right = torch.bmm(rw.float()[:,None],x).squeeze(1)/rc
+                    left = mean_bmm(lw.float()[:,None],x).squeeze(1)/lc
+                    right = mean_bmm(rw.float()[:,None],x).squeeze(1)/rc
                 else:
-                    left = _weighted_medoid(x, distances, lw)
-                    right = _weighted_medoid(x, distances, rw)
+                    left = _weighted_medoid(x, distances, lw, cosine=cosine)
+                    right = _weighted_medoid(x, distances, rw, cosine=cosine)
         if proxy_iterations == 0:
             left, right = score_left, score_right
         active_weights.extend((lw,rw))
@@ -127,11 +135,11 @@ def node_split_reference(samples, original, centers, weights, capacities, *,
             score = torch.bmm(samples.float(),(2*(right-left))[:,:,None]).squeeze(-1)
             score += (left.square().sum(-1)-right.square().sum(-1))[:,None]
         elif aggregation == "max":
-            similarity = torch.bmm(token_unit,unit.transpose(1,2))
+            similarity = fp32_bmm(token_unit,unit.transpose(1,2))
             score = (similarity.masked_fill(rw[:,None,:]<=0,-float("inf")).amax(-1)
                      - similarity.masked_fill(lw[:,None,:]<=0,-float("inf")).amax(-1))
         else:
-            score = torch.bmm(token_unit,direction[:,:,None]).squeeze(-1)
+            score = fp32_bmm(token_unit,direction[:,:,None]).squeeze(-1)
         member = tags == node
         ordered_score = score.masked_fill(~member,float('inf')).gather(1,id_order)
         order = id_order.gather(1,ordered_score.argsort(dim=1,stable=True))
