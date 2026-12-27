@@ -48,7 +48,29 @@ def install_command(python: str) -> list[str]:
     command, use_uv = _select(python)
     if use_uv:
         return [*command, "pip", "install", "--python", python]
+    _check_pip_destination(command)
     return [*command, "install"]
+
+
+def _check_pip_destination(command: list[str]) -> None:
+    """Refuse pip.ini/pip.conf overrides that would bypass the rollback directory."""
+    # Do not log index URLs or credentials from the configuration.
+    settings = subprocess.run(
+        [*command, "config", "list"], check=True, stdout=subprocess.PIPE, text=True,
+    ).stdout
+    for line in settings.splitlines():
+        key, _, value = line.partition("=")
+        scope, _, option = key.partition(".")
+        if scope not in ("global", "install", ":env:"):
+            continue
+        value = value.strip("'\" ").lower()
+        if (option in ("target", "prefix", "root") and value) or (
+            option == "user" and value in ("true", "1", "on", "yes")
+        ):
+            raise RuntimeError(
+                f"pip setting {key} redirects installation outside the rollback directory. "
+                "Use the ComfyUI Python environment without install path overrides."
+            )
 
 
 def wheel_command(python: str, output_dir: Path) -> list[str]:

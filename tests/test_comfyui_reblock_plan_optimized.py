@@ -70,36 +70,6 @@ def test_projection_can_consume_head_major_key_without_changing_bits(
     _assert_bits(key, expected)
 
 
-@pytest.mark.parametrize("grid", [(1, 32, 64), (1, 32, 65)])
-@pytest.mark.parametrize("seed", [20261030, 20261102, 20261103])
-def test_consuming_key_preserves_real_runtime_permutation(grid, seed):
-    from comfyui_backend import ComfyPackedLayout, ComfySparkConfig, ComfySparkController
-    from comfyui_reblock_plan import build_comfy_reblock_permutations
-    from h3_sparse_attention.mahalanobis_kmeans import hilbert_midpoint_sample_indices
-
-    torch.manual_seed(seed)
-    video = grid[0] * grid[1] * grid[2]
-    tokens, heads = video + 37, 3
-    ids = torch.arange(tokens, device="cuda")
-    layout = ComfyPackedLayout(ids, ids, grid, video, tokens,
-                               torch.zeros(video, 3, device="cuda"))
-    indices = hilbert_midpoint_sample_indices(grid, video // 64, device="cuda")
-    q = torch.randn(1, indices.numel(), heads, 128, device="cuda", dtype=torch.bfloat16)
-    k = torch.randn(1, tokens, heads, 128, device="cuda", dtype=torch.bfloat16)
-    compact = k[:, :video].transpose(1, 2).contiguous().transpose(1, 2)
-    expected = build_comfy_reblock_permutations(
-        ComfySparkController(ComfySparkConfig()), q, k, layout,
-        query_sample_indices=indices)
-    controller = ComfySparkController(ComfySparkConfig())
-    actual = build_comfy_reblock_permutations(
-        controller, q, compact, layout,
-        query_sample_indices=indices, consume_key=True)
-    assert controller.counts["reblock_plan_inplace_key"] == 1
-    for a, b in zip(actual, expected):
-        if isinstance(a, torch.Tensor):
-            _assert_bits(a, b)
-
-
 @pytest.mark.parametrize("heads,grid", [
     (1, (1, 32, 64)), (3, (2, 32, 33)),
     (8, (1, 128, 256)), (56, (1, 144, 259)),
@@ -156,9 +126,7 @@ def test_reblock_lifetime_changes_preserve_final_spark_output(
     monkeypatch, tree_before_score_release, heads, grid, seed,
 ):
     import comfyui_backend as backend
-    import comfyui_reblock_plan as planner
     import h3_sparse_attention.landmark_tree_v2 as tree
-    from h3_sparse_attention.mahalanobis_kmeans import hilbert_midpoint_sample_indices
 
     torch.manual_seed(seed)
     video = math.prod(grid)
@@ -169,15 +137,6 @@ def test_reblock_lifetime_changes_preserve_final_spark_output(
     q, k, v = [torch.randn(1, tokens, heads, 128, device="cuda", dtype=torch.bfloat16)
                for _ in range(3)]
     key_before = k.clone()
-    indices = hilbert_midpoint_sample_indices(grid, video // 64, device="cuda")
-    original_build = planner.build_comfy_reblock_permutations
-
-    def consumed_build(controller, query, key, layout, **kwargs):
-        compact = key[:, :video].transpose(1, 2).contiguous().transpose(1, 2)
-        result = original_build(controller, query.index_select(1, indices), compact, layout,
-                                query_sample_indices=indices, consume_key=True, **kwargs)
-        assert controller.counts["reblock_plan_inplace_key"] == 1
-        return result
 
     def run():
         controller = backend.ComfySparkController(backend.ComfySparkConfig())
@@ -188,9 +147,6 @@ def test_reblock_lifetime_changes_preserve_final_spark_output(
                       tree_before_score_release._recursive_landmark_tree_v2)
         expected = run()
     _assert_bits(run(), expected)
-    with monkeypatch.context() as patch:
-        patch.setattr(planner, "build_comfy_reblock_permutations", consumed_build)
-        _assert_bits(run(), expected)
     _assert_bits(k, key_before)
 
 

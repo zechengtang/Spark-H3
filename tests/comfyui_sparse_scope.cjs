@@ -35,11 +35,11 @@ for (const architecture of ["SM86", "SM89", "SM120"]) {
     for (const [saved, expected] of [
         [undefined, "joint-video"],
         ["joint-video", "joint-video"],
-        ["target-video", "target-video"],
+        ["sep-video", "sep-video"],
     ]) {
         test(`${architecture}: named workflow scope ${saved ?? "omitted"}`, () => {
             // A stale positional value must not override the named defaults.
-            const node = makeNode(comfyClass, "target-video");
+            const node = makeNode(comfyClass, "sep-video");
             const values = saved === undefined ? {} : { sparse_scope: saved };
             node.onConfigure({ widgets_values_named: values });
             assert.equal(node.widgets[0].value, expected);
@@ -50,7 +50,7 @@ for (const architecture of ["SM86", "SM89", "SM120"]) {
     }
 
     for (const [saved, expected] of [
-        ["target-video", "target-video"],
+        ["sep-video", "sep-video"],
         ["joint-video", "joint-video"],
     ]) {
         test(`${architecture}: positional workflow preserves scope ${saved}`, () => {
@@ -80,27 +80,27 @@ for (const architecture of ["SM86", "SM89", "SM120"]) {
     }
 
     for (const named of [true, false]) {
-        test(`${architecture}: manual target survives ${named ? "named" : "positional"} save/reload`, () => {
+        test(`${architecture}: manual sep-video survives ${named ? "named" : "positional"} save/reload`, () => {
             const node = makeNode(comfyClass, "joint-video");
-            node.onConfigure({ widgets_values_named: { sparse_scope: "target-video" } });
-            assert.equal(node.widgets[0].value, "target-video");
+            node.onConfigure({ widgets_values_named: { sparse_scope: "sep-video" } });
+            assert.equal(node.widgets[0].value, "sep-video");
             // Both options remain selectable without changing saved behavior.
             node.widgets[0].value = "joint-video";
             node.widgets[0].callback("joint-video");
             assert.equal(node.widgets[0].value, "joint-video");
-            node.widgets[0].value = "target-video";
-            node.widgets[0].callback("target-video");
-            assert.equal(node.widgets[0].value, "target-video");
+            node.widgets[0].value = "sep-video";
+            node.widgets[0].callback("sep-video");
+            assert.equal(node.widgets[0].value, "sep-video");
             const serialized = {
                 widgets_values: node.widgets.filter((widget) => widget.serialize !== false).map((widget) => widget.value),
             };
-            if (named) serialized.widgets_values_named = { sparse_scope: "target-video" };
+            if (named) serialized.widgets_values_named = { sparse_scope: "sep-video" };
             node.onSerialize?.(serialized);
             const restored = makeNode(comfyClass, "joint-video");
             restored.widgets[0].value = serialized.widgets_values[0];
             restored.onConfigure(serialized);
             extension.loadedGraphNode(restored);
-            assert.equal(restored.widgets[0].value, "target-video");
+            assert.equal(restored.widgets[0].value, "sep-video");
             assert.equal(serialized.widgets_values.length, 1);
             assert.deepEqual(node.properties, {});
         });
@@ -113,7 +113,7 @@ for (const architecture of ["SM86", "SM89", "SM120"]) {
         assert.equal(node.widgets[0].value, "joint-video");
     });
 
-    for (const unsupported of ["invalid", "target", "ref+target"]) {
+    for (const unsupported of ["invalid"]) {
         test(`${architecture}: unsupported scope ${unsupported} reaches backend validation unchanged`, () => {
             const node = makeNode(comfyClass, unsupported);
             assert.equal(node.widgets[0].value, unsupported);

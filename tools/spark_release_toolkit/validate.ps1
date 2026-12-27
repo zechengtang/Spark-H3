@@ -6,7 +6,7 @@ param(
     [string] $Results = "",
     [int] $Port = 8628,
     [ValidateRange(3, 1000)] [int] $Steps = 8,
-    [ValidateSet("0.2.37", "0.2.39")]
+    [ValidateSet("0.2.37", "0.2.45")]
     [string] $KitchenImplementation = "0.2.37",
     [string] $LoraName = "minimax_h3_fl2v_turbo_8step_v1.0_768p_comfyui_bf16.safetensors"
 )
@@ -39,13 +39,13 @@ $versionSource = Get-Content $versionFile -Raw -Encoding UTF8
 $versionMatch = [regex]::Match($versionSource, '__version__\s*=\s*["'']([0-9]+\.[0-9]+\.[0-9]+)["'']')
 if (-not $versionMatch.Success) { throw "cannot determine ComfyUI version from $versionFile" }
 $comfyVersion = $versionMatch.Groups[1].Value
-$supportedComfySeries = @('0.38', '0.39', '0.40', '0.42', '0.43', '0.44')
+$supportedComfySeries = @('0.38', '0.39', '0.40', '0.42', '0.43', '0.44', '0.45', '0.46', '0.47', '0.48')
 $comfySeries = ($comfyVersion -split '\.')[0..1] -join '.'
 if ($supportedComfySeries -notcontains $comfySeries) {
-    throw "ComfyUI $comfyVersion is outside this kit's validated 0.38.x-0.40.x/0.42.x-0.44.x set; update the kit before benchmarking"
+    throw "ComfyUI $comfyVersion is outside this kit's 0.38.x-0.40.x/0.42.x-0.48.x set"
 }
 Write-Host "ComfyUI $comfyVersion; isolated Kitchen implementation $KitchenImplementation"
-$pattern = "spark_h3_kitchen-$KitchenImplementation+spark.h3.$($identity.architecture).$($identity.cuda_tag).1-*-win_amd64.whl"
+$pattern = "spark_h3_kitchen-$KitchenImplementation+spark.h3.$($identity.architecture).$($identity.cuda_tag).2-*-win_amd64.whl"
 $wheels = @(Get-ChildItem (Join-Path $kit "wheelhouse") -Filter $pattern)
 if ($wheels.Count -ne 1) { throw "expected one spark-h3-kitchen wheel for implementation $KitchenImplementation; found $($wheels.Count)" }
 & $Python -c "import requests, websocket"

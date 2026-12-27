@@ -1,5 +1,6 @@
-import inspect
 import os
+import json
+import shutil
 from collections import Counter
 from pathlib import Path
 import subprocess
@@ -148,8 +149,60 @@ def test_comfy_layout_moves_target_video_first_and_roundtrips():
     torch.testing.assert_close(restored, values)
 
 
-@pytest.mark.parametrize("scope", ["joint-video", "target-video"])
-def test_comfy_static_reference_scope_keeps_released_layout_path(scope):
+@pytest.mark.parametrize("scope", ["joint-video", "sep-video"])
+@pytest.mark.parametrize("kind, text_len", [("cond", 0), ("ref_img", 0), ("ref_img", 1)])
+def test_only_target_positions_are_transferred_without_reference_video(
+    monkeypatch, scope, kind, text_len
+):
+    # Two static spans with different times, including a single-token image.
+    positions = torch.tensor(
+        [
+            [1, 0, 0], [1, 0, 1], [2, 0, 0], [3, 0, 0],
+            [4, 0, 0], [5, 0, 0], [6, 0, 0], [7, 0, 0],
+        ],
+        dtype=torch.float64,
+    )
+    layout = SimpleNamespace(
+        segments=[
+            (0, text_len, "text"), (text_len, 2, kind), (2, 3, kind),
+            (3, 4, "audio"), (4, 8, "video"),
+        ],
+        position_ids=positions,
+    )
+    device = torch.device("cpu")
+    target = _make_target_spark_layout(layout, 8, device)
+    transfers = []
+    original_to = torch.Tensor.to
+
+    def record_to(tensor, *args, **kwargs):
+        if tensor.untyped_storage().data_ptr() == positions.untyped_storage().data_ptr():
+            transfers.append((tensor.storage_offset(), tensor.shape))
+        return original_to(tensor, *args, **kwargs)
+
+    monkeypatch.setattr(torch.Tensor, "to", record_to)
+    packed = _make_spark_layout(layout, 8, device, sparse_scope=scope)
+    assert transfers == [(positions[4:].storage_offset(), (4, 3))]
+    assert packed.video_start == target.video_start == 4
+    assert torch.equal(packed.video_positions, target.video_positions)
+    assert torch.equal(packed.permutation, target.permutation)
+    assert torch.equal(packed.inverse_permutation, target.inverse_permutation)
+
+
+def test_reference_video_detection_handles_non_monotonic_times():
+    # The first and last rows match in time despite two distinct frames.
+    layout = SimpleNamespace(
+        segments=[(0, 4, "ref_img"), (4, 6, "video")],
+        position_ids=torch.tensor([
+            [0, 0, 0], [1, 0, 0], [1, 0, 1], [0, 0, 1],
+            [2, 0, 0], [2, 0, 1],
+        ]),
+    )
+    packed = _make_spark_layout(layout, 6, torch.device("cpu"))
+    assert packed.video_tokens == 6
+    assert packed.permutation.tolist() == [0, 3, 1, 2, 4, 5]
+
+
+def test_comfy_static_reference_keeps_released_layout_path():
     positions = torch.zeros(12, 3, dtype=torch.float64)
     positions[2:6] = torch.tensor(
         [[0, 0, 0], [0, 0, 1], [0, 1, 0], [0, 1, 1]],
@@ -167,9 +220,9 @@ def test_comfy_static_reference_scope_keeps_released_layout_path(scope):
         position_ids=positions,
     )
 
-    implicit = _make_target_spark_layout(layout, 12, torch.device("cpu"))
-    explicit = _make_spark_layout(
-        layout, 12, torch.device("cpu"), sparse_scope=scope
+    implicit = _make_spark_layout(layout, 12, torch.device("cpu"))
+    explicit = _make_target_spark_layout(
+        layout, 12, torch.device("cpu")
     )
     assert explicit.grid == implicit.grid == (1, 2, 2)
     assert explicit.video_tokens == implicit.video_tokens == 4
@@ -179,11 +232,7 @@ def test_comfy_static_reference_scope_keeps_released_layout_path(scope):
     )
 
 
-@pytest.mark.parametrize("scope, joint", [
-    (None, True), ("joint-video", True),
-    ("target-video", False),
-])
-def test_comfy_reference_video_scope_default_and_saved_choice(scope, joint):
+def test_comfy_ref_target_scope_packs_visual_references_and_restores_order():
     positions = torch.zeros(12, 3, dtype=torch.float64)
     positions[2:6] = torch.tensor(
         [[0, 0, 0], [0, 0, 1], [1, 0, 0], [1, 0, 1]],
@@ -201,25 +250,20 @@ def test_comfy_reference_video_scope_default_and_saved_choice(scope, joint):
         position_ids=positions,
     )
 
-    kwargs = {} if scope is None else {"sparse_scope": scope}
-    state = _RunState.create(20, 0.2, 0.2, **kwargs)
-    assert state.sparse_scope == ("joint-video" if joint else "target-video")
-    expected = (
-        list(range(2, 6)) + list(range(8, 12)) + [0, 1, 6, 7]
-        if joint else list(range(8, 12)) + list(range(8))
+    spark = _make_spark_layout(
+        layout, 12, torch.device("cpu")
     )
-    for spark in (
-        _make_spark_layout(layout, 12, torch.device("cpu"), **kwargs),
-        state.spark_layout(layout, 12, torch.device("cpu")),
-    ):
-        assert spark.grid == ((4, 1, 2) if joint else (2, 1, 2))
-        assert spark.video_tokens == (8 if joint else 4)
-        assert spark.video_start == (None if joint else 8)
-        assert spark.permutation.tolist() == expected
-        values = torch.arange(12)
-        torch.testing.assert_close(
-            values[spark.permutation][spark.inverse_permutation], values
-        )
+    assert _RunState.create(20, 0.2, 0.2).spark_layout(
+        layout, 12, torch.device("cpu")
+    ).video_tokens == 8
+    assert spark.grid == (4, 1, 2)
+    assert spark.video_tokens == 8
+    assert spark.video_start is None
+    assert spark.permutation.tolist() == list(range(2, 6)) + list(range(8, 12)) + [0, 1, 6, 7]
+    values = torch.arange(12)
+    torch.testing.assert_close(
+        values[spark.permutation][spark.inverse_permutation], values
+    )
 
 
 def test_comfy_ref_target_scope_uses_flat_grid_for_mixed_resolutions():
@@ -238,7 +282,7 @@ def test_comfy_ref_target_scope_uses_flat_grid_for_mixed_resolutions():
     )
 
     spark = _make_spark_layout(
-        layout, 10, torch.device("cpu"), sparse_scope="joint-video"
+        layout, 10, torch.device("cpu")
     )
     assert spark.grid == (1, 1, 6)
     assert spark.video_tokens == 6
@@ -265,7 +309,7 @@ def test_comfy_ref_target_scope_keeps_static_reference_images_exact():
     )
 
     spark = _make_spark_layout(
-        layout, 14, torch.device("cpu"), sparse_scope="joint-video"
+        layout, 14, torch.device("cpu")
     )
     assert spark.video_tokens == 8
     assert spark.permutation.tolist() == (
@@ -278,8 +322,7 @@ def test_comfy_ref_target_scope_keeps_static_reference_images_exact():
     )
 
 
-@pytest.mark.parametrize("scope", ["joint-video", "target-video"])
-def test_comfy_ref_target_without_reference_is_identical_to_target(scope):
+def test_comfy_ref_target_without_reference_is_identical_to_target():
     positions = torch.zeros(6, 3, dtype=torch.float64)
     positions[2:6] = torch.tensor(
         [[0, 0, 0], [0, 0, 1], [0, 1, 0], [0, 1, 1]],
@@ -290,27 +333,27 @@ def test_comfy_ref_target_without_reference_is_identical_to_target(scope):
         position_ids=positions,
     )
     target = _make_target_spark_layout(layout, 6, torch.device("cpu"))
-    combined = _make_spark_layout(layout, 6, torch.device("cpu"), scope)
+    combined = _make_spark_layout(layout, 6, torch.device("cpu"))
     assert combined.grid == target.grid
     assert combined.video_start == target.video_start
     assert torch.equal(combined.permutation, target.permutation)
 
 
-@pytest.mark.parametrize("node_class", [
-    MiniMaxH3SparkAttentionSM86, MiniMaxH3SparkAttentionSM89,
-    MiniMaxH3SparkAttentionSM120,
-])
-def test_comfy_sparse_scope_validation(node_class):
+def test_comfy_scope_options_and_legacy_migration():
+    for cls in (MiniMaxH3SparkAttentionSM86, MiniMaxH3SparkAttentionSM89, MiniMaxH3SparkAttentionSM120):
+        scope = cls.INPUT_TYPES()["optional"]["sparse_scope"]
+        assert scope[0] == ["joint-video", "sep-video"]
+        assert scope[1]["default"] == "joint-video"
+        assert not scope[1].get("hidden", False)
+        for value in ("joint-video", "sep-video", "target-video", "target", "ref+target"):
+            assert cls.VALIDATE_INPUTS(sparse_scope=value) is True
+        assert cls.VALIDATE_INPUTS(sparse_scope="invalid") is not True
+    assert "sparse_scope" not in MiniMaxH3SolAttentionSM120.INPUT_TYPES()["optional"]
+    for old in ("target-video", "target", "ref+target", "joint-video"):
+        assert _RunState.create(20, .2, .2, sparse_scope=old).sparse_scope == "joint-video"
+    assert _RunState.create(20, .2, .2, sparse_scope="sep-video").sparse_scope == "sep-video"
     with pytest.raises(ValueError, match="sparse_scope"):
-        _RunState.create(20, 0.2, 0.2, sparse_scope="invalid")
-    optional = node_class.INPUT_TYPES()["optional"]
-    assert optional["sparse_scope"][0] == ["joint-video", "target-video"]
-    assert optional["sparse_scope"][1]["default"] == "joint-video"
-    assert inspect.signature(node_class.patch).parameters["sparse_scope"].default == "joint-video"
-    assert list(optional) == [
-        "dense_backend", "tail_granularity", "reblock_layout", "sparse_scope",
-        "producer_chunk", "chunk_path",
-    ]
+        _RunState.create(20, .2, .2, sparse_scope="invalid")
 
 
 def test_comfy_producer_chunk_validation():
@@ -330,124 +373,58 @@ def test_comfy_producer_chunk_validation():
         _RunState.create(20, 0.2, 0.2, producer_chunk=0)
     with pytest.raises(ValueError, match="producer_chunk"):
         _RunState.create(20, 0.2, 0.2, producer_chunk=1000)
+    assert "producer_chunk" not in MiniMaxH3SolAttentionSM120.INPUT_TYPES()["optional"]
 
 
-def test_comfy_chunked_switch_is_per_node_and_defaults_off():
-    optional = MiniMaxH3SparkAttentionSM120.INPUT_TYPES()["optional"]
-    assert optional["chunk_path"][0] == ["none", "drop_k"]
-    assert optional["chunk_path"][1]["default"] == "none"
-    assert "use_chunked" not in optional
-    assert "chunked_scheme" not in optional
-    assert _RunState.create(20, 0.2, 0.2).chunk_path == "none"
-    assert _RunState.create(20, 0.2, 0.2, chunk_path="drop_k").chunk_path == "drop_k"
+def test_sparse_scope_frontend_compatibility():
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("Node.js is required for frontend compatibility tests")
+    root = Path(__file__).resolve().parents[1]
+    classes = (MiniMaxH3SparkAttentionSM86, MiniMaxH3SparkAttentionSM89,
+               MiniMaxH3SparkAttentionSM120, MiniMaxH3SolAttentionSM120)
+    result = subprocess.run(
+        [node, str(root / "tests/comfyui_scope_widgets.cjs"),
+         str(root / "web/spark_mode_widgets.js")],
+        input=json.dumps({cls.__name__: cls.INPUT_TYPES() for cls in classes}),
+        capture_output=True, text=True, timeout=30,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
 
 
-def test_internal_chunk_path_defaults_and_explicit_selection():
-    assert _RunState.create(8, .2, .2).chunk_path == "none"
-    assert _RunState.create(8, .2, .2, chunk_path="drop_k").chunk_path == "drop_k"
-    assert _RunState.create(8, .2, .2, chunk_path="keep_k").chunk_path == "keep_k"
-    with pytest.raises(ValueError, match="chunk_path"):
-        _RunState.create(8, .2, .2, chunk_path="old_chunked")
-
-
-@pytest.mark.parametrize("unsupported", [
-    {"ablation_mode": "topk_only"}, {"ablation_mode": "reblock_only"},
-    {"ablation_mode": "reweight_only"}, {"ablation_mode": "full_reuse2"},
-    {"ablation_mode": "full_group841"}, {"reblock_layout": "independent"},
-    {"midpoint_direction_mode": "fused"},
-])
-def test_chunked_rejects_unsupported_settings_before_inference(unsupported):
-    with pytest.raises(ValueError, match="Spark chunked requires"):
-        _RunState.create(8, .2, .2, chunk_path="drop_k", **unsupported)
-    if unsupported.get("midpoint_direction_mode") == "fused":
-        with pytest.raises(ValueError, match="fused.*disabled"):
-            _RunState.create(8, .2, .2, chunk_path="none", **unsupported)
-    else:
-        _RunState.create(8, .2, .2, chunk_path="none", **unsupported)
-
-
-def test_native_split_checks_the_isolated_cuda_extension(monkeypatch):
-    from comfyui_spark_split import native_split_attention
-
-    for name in ("comfy", "comfy.model_management", "comfy.model_prefetch"):
-        monkeypatch.setitem(sys.modules, name, ModuleType(name))
-    backends = ModuleType("spark_h3_kitchen.backends")
-    backends.cuda = SimpleNamespace(_C=SimpleNamespace())
-    monkeypatch.setitem(sys.modules, backends.__name__, backends)
-    # Stop at input validation so the namespace check also runs on CPU.
-    args = (SimpleNamespace(head_dim=64), None, None, None, 0, None, "drop_k")
-    with pytest.raises(RuntimeError, match="spark-h3-kitchen.*spark_attn_chunked_core"):
-        native_split_attention(*args)
-    backends.cuda._C.spark_attn_chunked_core = lambda: None
-    with pytest.raises(ValueError, match="head_dim=128"):
-        native_split_attention(*args)
-
-
-def test_comfy_chunked_switch_selects_native_attention_path(monkeypatch):
+@pytest.mark.parametrize("retired", [None, "target-video", "joint-video", "target", "ref+target"])
+def test_old_api_scope_reaches_runtime_normalization(monkeypatch, retired):
     import comfyui_nodes as nodes
-    import comfyui_spark_split as split
 
-    monkeypatch.delenv("H3_SPARK_SPLIT_SCHEME", raising=False)
-    calls = []
-    tokens = 64
-    layout = SimpleNamespace(
-        permutation=torch.arange(tokens), inverse_permutation=torch.arange(tokens),
-        video_tokens=tokens, video_start=0,
-    )
-    controller = SimpleNamespace(
-        counts=Counter(), output_in_original_layout=True,
-    )
-    state = SimpleNamespace(
-        producer_chunk=64, chunk_path="none", controller=controller,
-        spark_layout=lambda *_args: layout,
-    )
-    attention = SimpleNamespace(heads=1, head_dim=128, out_proj=torch.nn.Identity())
-    output = torch.zeros((1, tokens, 1, 128))
-    activation = SimpleNamespace(hit=lambda *_args: None)
-    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *_args: (12, 0))
+    comfy = ModuleType("comfy")
+    comfy.patcher_extension = ModuleType("comfy.patcher_extension")
+    sparse = ModuleType("comfy_extras.nodes_sparse_attention")
+    sparse.SparseAttnPatch = object
+    monkeypatch.setitem(sys.modules, "comfy", comfy)
+    monkeypatch.setitem(sys.modules, "comfy.patcher_extension", comfy.patcher_extension)
+    monkeypatch.setitem(sys.modules, "comfy_extras", ModuleType("comfy_extras"))
+    monkeypatch.setitem(sys.modules, "comfy_extras.nodes_sparse_attention", sparse)
+    monkeypatch.setattr(nodes, "_kj_low_vram_forward", lambda model: None)
+    diffusion = type("MiniMaxH3Model", (), {"blocks": []})()
+    model = SimpleNamespace(get_model_object=lambda name: diffusion, clone=lambda: None)
+    captured = {}
 
-    def direct_qkv(*_args, **_kwargs):
-        calls.append("direct_qkv")
-        return output, output, output
+    class RuntimeReached(Exception):
+        pass
 
-    def direct_attention(*_args):
-        calls.append("direct_attention")
-        return output
+    def capture(*args, **kwargs):
+        captured.update(kwargs)
+        raise RuntimeReached
 
-    def chunked_attention(*args, **kwargs):
-        calls.append(args[-1])
-        return output
-
-    monkeypatch.setattr(nodes, "_native_spark_qkv", direct_qkv)
-    monkeypatch.setattr(nodes, "comfy_kitchen_spark_attention", direct_attention)
-    monkeypatch.setattr(split, "native_split_attention", chunked_attention)
-    for scheme, expected in (
-        ("none", ["direct_qkv", "direct_attention"]),
-        ("keep_k", ["keep_k"]),
-        ("drop_k", ["drop_k"]),
-    ):
-        state.chunk_path = scheme
-        calls.clear()
-        result = nodes._native_spark_attention(
-            attention, torch.zeros((tokens, 128)), None,
-            {"minimax_h3_layout": None}, 0, state, activation,
+    monkeypatch.setattr(nodes._RunState, "create", capture)
+    extra = {} if retired is None else {"sparse_scope": retired}
+    with pytest.raises(RuntimeReached):
+        nodes.MiniMaxH3SparkAttentionSM120().patch(
+            model, "fidelity", 20, "warmup_ratio", 0.2, 4, 0.2, 0, 4096, True,
+            producer_chunk=8192, **extra,
         )
-        assert result.shape == (tokens, 128)
-        assert calls == expected
-    assert controller.counts["sparse:spark_comfy_native"] == 3
-
-
-def test_saved_target_sparse_scope_preserves_target_video():
-    state = _RunState.create(20, 0.2, 0.2, sparse_scope="target-video")
-    assert state.sparse_scope == "target-video"
-
-
-@pytest.mark.parametrize("scope", ["target", "ref+target"])
-def test_removed_sparse_scope_alias_is_rejected(scope):
-    with pytest.raises(ValueError, match="sparse_scope"):
-        _RunState.create(20, 0.2, 0.2, sparse_scope=scope)
-    with pytest.raises(ValueError, match="sparse_scope"):
-        _make_spark_layout(None, 0, torch.device("cpu"), sparse_scope=scope)
+    assert captured["sparse_scope"] == (retired or "joint-video")
+    assert captured["producer_chunk"] == 8192
 
 
 @pytest.mark.parametrize("text_len", [4, 0])
@@ -462,15 +439,15 @@ def test_fl2va_default_matches_target_video(monkeypatch, text_len):
     ]
     layout = PackedLayout(text_len, 3, 4, 6, 5, keyframes=keyframes)
     device = torch.device("cpu")
-    target = _make_spark_layout(layout, layout.seq_len, device, "target-video")
+    target = _make_target_spark_layout(layout, layout.seq_len, device)
 
     def unexpected_transfer(*args, **kwargs):
         pytest.fail("FL2VA should move only the target slice of position_ids")
 
     monkeypatch.setattr(layout.position_ids, "to", unexpected_transfer)
-    for kwargs in ({}, {"sparse_scope": "joint-video"}):
+    for kwargs in ({}, {"sparse_scope": "joint-video"}, {"sparse_scope": "sep-video"}):
         state = _RunState.create(8, 0.2, 0.2, **kwargs)
-        assert state.sparse_scope == "joint-video"
+        assert state.sparse_scope == kwargs.get("sparse_scope", "joint-video")
         packed = state.spark_layout(layout, layout.seq_len, device)
         assert packed.grid == target.grid == (3, 2, 3)
         assert packed.sequence_length == target.sequence_length == layout.seq_len
@@ -515,7 +492,7 @@ def test_ref2va_12fps_480p_layout_matches_validated_diffusers_shape():
     assert target_kind == "video"
 
     spark = _make_spark_layout(
-        layout, layout.seq_len, torch.device("cpu"), sparse_scope="joint-video"
+        layout, layout.seq_len, torch.device("cpu")
     )
     assert spark.video_tokens == (reference_stop - reference_start) + (
         target_stop - target_start
@@ -525,6 +502,7 @@ def test_ref2va_12fps_480p_layout_matches_validated_diffusers_shape():
     assert spark.permutation[:reference_stop - reference_start].tolist() == list(
         range(reference_start, reference_stop)
     )
+
 
 
 def test_ref2va_mixed_image_video_layout_sparsifies_only_reference_video():
@@ -547,7 +525,7 @@ def test_ref2va_mixed_image_video_layout_sparsifies_only_reference_video():
     )
 
     spark = _make_spark_layout(
-        layout, layout.seq_len, torch.device("cpu"), sparse_scope="joint-video"
+        layout, layout.seq_len, torch.device("cpu")
     )
     expected_sparse = list(range(video_start, video_stop)) + list(
         range(target_start, target_stop)
@@ -606,6 +584,11 @@ def test_spark_warmup_steps_mode_and_limits():
             "tooltip": "Dense 预热、固定 dense 层和 dense 回退所用的 attention 后端。inherit 不强制覆盖，沿用模型或 ComfyUI 当前设置；kitchen、sage、sdpa 强制使用对应后端。",
         },
     )
+    assert MiniMaxH3SolAttentionSM120.INPUT_TYPES()["required"]["mode"][0] == [
+        "fidelity", "speed", "custom", "dense",
+    ]
+    assert "warmup_mode" in MiniMaxH3SolAttentionSM120.INPUT_TYPES()["required"]
+    assert "dense_backend" not in MiniMaxH3SolAttentionSM120.INPUT_TYPES()["optional"]
     with pytest.raises(ValueError, match="warmup_mode"):
         _RunState.create(20, 0.1, 0.1, warmup_mode="invalid")
     with pytest.raises(ValueError, match="warmup_steps"):
@@ -706,6 +689,7 @@ def test_spark_ablation_modes_are_orthogonal():
     assert MiniMaxH3SparkAttentionSM120.INPUT_TYPES()["required"]["topk_mode"][1]["default"] == "topk_ratio"
     assert MiniMaxH3SparkAttentionSM120.INPUT_TYPES()["required"]["topk_blocks"][1]["default"] == 228
     assert list(MiniMaxH3SparkAttentionSM120.INPUT_TYPES()["required"]).index("topk_mode") < list(MiniMaxH3SparkAttentionSM120.INPUT_TYPES()["required"]).index("topk_ratio") < list(MiniMaxH3SparkAttentionSM120.INPUT_TYPES()["required"]).index("topk_blocks")
+    assert "topk_blocks" not in MiniMaxH3SolAttentionSM120.INPUT_TYPES()["required"]
     assert full.config.landmark_tree_v2_group_size == 1
     assert full.config.landmark_tree_v2_layout_reuse == "q_from_k"
     independent = _RunState.create(
@@ -722,8 +706,10 @@ def test_spark_ablation_modes_are_orthogonal():
     assert full.config.video_tail_mode == "dense"
     assert full.config.landmark_tree_v2_midpoint_direction_mode == "legacy"
     assert "midpoint_direction_mode" not in MiniMaxH3SparkAttentionSM120.INPUT_TYPES()["optional"]
+    assert "midpoint_direction_mode" not in MiniMaxH3SolAttentionSM120.INPUT_TYPES()["optional"]
     assert full.config.global_anchor_dtype == "float32"
     assert "global_anchor_dtype" not in MiniMaxH3SparkAttentionSM120.INPUT_TYPES()["optional"]
+    assert "global_anchor_dtype" not in MiniMaxH3SolAttentionSM120.INPUT_TYPES()["optional"]
     reblock_layout = MiniMaxH3SparkAttentionSM120.INPUT_TYPES()["optional"]["reblock_layout"]
     assert reblock_layout[0] == ["q_reuse_k", "independent"]
     assert reblock_layout[1]["default"] == "q_reuse_k"
@@ -733,7 +719,7 @@ def test_spark_ablation_modes_are_orthogonal():
     with pytest.raises(ValueError, match="midpoint_direction_mode"):
         _RunState.create(20, 0.2, 0.1, midpoint_direction_mode="invalid")
     for legacy in ("full_target189", "topk10_base"):
-        with pytest.raises(ValueError, match="only native Spark global modes"):
+        with pytest.raises(ValueError, match="unsupported ComfyUI Spark mode"):
             _RunState.create(20, 0.2, 0.1, legacy)
     with pytest.raises(ValueError, match="topk_mode"):
         _RunState.create(20, 0.2, 0.1, topk_mode="invalid")
@@ -776,37 +762,7 @@ def test_spark_local_exact_override_validation():
         ComfySparkConfig(force_local_blocks=1)
     with pytest.raises(ValueError, match="layout_reuse"):
         ComfySparkConfig(landmark_tree_v2_layout_reuse="k_from_q")
-
-
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
-def test_sampled_q_reblock_matches_full_q_bitwise():
-    from comfyui_backend import ComfyPackedLayout, ComfySparkConfig, ComfySparkController
-    from comfyui_reblock_plan import build_comfy_reblock_permutations
-    from h3_sparse_attention.mahalanobis_kmeans import hilbert_midpoint_sample_indices
-
-    video, heads = 2048, 3
-    ids = torch.arange(video, device="cuda")
-    layout = ComfyPackedLayout(
-        permutation=ids, inverse_permutation=ids, grid=(1, 32, 64),
-        video_tokens=video, sequence_length=video,
-        video_positions=torch.zeros(video, 3, device="cuda"),
-    )
-    generator = torch.Generator(device="cuda").manual_seed(20261024)
-    q = torch.randn((1, video, heads, 128), device="cuda", dtype=torch.bfloat16,
-                    generator=generator)
-    k = torch.randn(q.shape, device="cuda", dtype=torch.bfloat16,
-                    generator=generator)
-    indices = hilbert_midpoint_sample_indices(layout.grid, video // 64, device=q.device)
-    full = build_comfy_reblock_permutations(
-        ComfySparkController(ComfySparkConfig()), q, k, layout,
-    )
-    sampled = build_comfy_reblock_permutations(
-        ComfySparkController(ComfySparkConfig()), q.index_select(1, indices), k,
-        layout, query_sample_indices=indices,
-    )
-    assert torch.equal(sampled[0], full[0])
-    assert sampled[1] is None and full[1] is None
-    assert torch.equal(sampled[2], full[2])
+    assert "tail_granularity" not in MiniMaxH3SolAttentionSM120.INPUT_TYPES()["optional"]
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
@@ -1232,68 +1188,6 @@ def test_spark_node_uses_comfyui_native_block_patches_and_cleanup():
     ) == (model,)
 
 
-@pytest.mark.parametrize("node_class", [
-    MiniMaxH3SparkAttentionSM86, MiniMaxH3SparkAttentionSM89, MiniMaxH3SparkAttentionSM120,
-])
-@pytest.mark.parametrize("scheme", [None, "none", "drop_k"])
-def test_spark_node_chunk_path_controls_dispatch(monkeypatch, node_class, scheme):
-    # Internal experimental defaults must not override the public node choice.
-    monkeypatch.setenv("H3_SPARK_SPLIT_SCHEME", "keep_k")
-    created = []
-    original_create = _RunState.create
-
-    def create_state(*args, **kwargs):
-        state = original_create(*args, **kwargs)
-        created.append(state)
-        return state
-
-    monkeypatch.setattr(_RunState, "create", create_state)
-    model = _FakePatcher(MiniMaxH3Model())
-    kwargs = {} if scheme is None else {"chunk_path": scheme}
-    node_class().patch(
-        model, "fidelity", 8, "warmup_steps", 0.2, 2,
-        0.2, 0, 4096, True, **kwargs,
-    )
-    assert created[0].chunk_path == ("none" if scheme is None else scheme)
-
-
-@pytest.mark.parametrize("scheme", ["keep_k", "invalid", True, None])
-def test_spark_node_rejects_unexposed_chunk_paths(scheme):
-    with pytest.raises(ValueError, match="chunk_path"):
-        MiniMaxH3SparkAttentionSM120().patch(
-            None, "fidelity", 8, "warmup_steps", 0.2, 2,
-            0.2, 0, 4096, True, chunk_path=scheme,
-        )
-
-
-def test_spark_cleanup_discards_chunked_statistics_between_generations(monkeypatch):
-    created = []
-    original_create = _RunState.create
-
-    def create_state(*args, **kwargs):
-        state = original_create(*args, **kwargs)
-        created.append(state)
-        return state
-
-    monkeypatch.setattr(_RunState, "create", create_state)
-    model = _FakePatcher(MiniMaxH3Model())
-    (patched,) = MiniMaxH3SparkAttentionSM89().patch(
-        model, "fidelity", 8, "warmup_steps", 0.2, 2,
-        0.2, 0, 4096, True, chunk_path="drop_k",
-    )
-    state = created[0]
-    state.controller.evaluation_index = 7
-    state.previous_sigma = 0.0
-    state.chunked_stats[(0, 384, 2)] = (torch.ones(2, 128), torch.ones(2, 128))
-    patched.callbacks[0][2](patched)
-
-    # Cleanup resets the evaluation/sigma markers, so begin_evaluation cannot
-    # detect the previous generation and clear its cached quantization scales.
-    state.begin_evaluation({"sigmas": torch.tensor([1.0])})
-    assert state.controller.evaluation_index == 0
-    assert state.chunked_stats == {}
-
-
 def test_spark_node_selects_kj_low_vram_patch_only_at_install_time():
     model = _FakePatcher(MiniMaxH3Model())
 
@@ -1318,28 +1212,6 @@ def test_spark_node_selects_kj_low_vram_patch_only_at_install_time():
             plain, "speed", 20, "warmup_ratio", 0.0, 4,
             0.1, 0, 4096, True,
         )
-
-
-def test_chunked_spark_keeps_kj_block_forward_and_owns_head_group_projection():
-    model = _FakePatcher(MiniMaxH3Model())
-
-    def low_vram_forward(*_args, **_kwargs):
-        raise AssertionError("compose hook is not called while installing")
-
-    low_vram_forward._uses_optimized_attention = True
-    options = model.model_options["transformer_options"]
-    options["sol_take_forward"] = low_vram_forward
-    options["minimax_head_chunks"] = 4
-    (patched,) = MiniMaxH3SparkAttentionSM120().patch(
-        model, "speed", 3, "warmup_steps", 0.0, 0,
-        0.2, 0, 4096, True, chunk_path="drop_k",
-    )
-
-    assert patched.model_options["transformer_options"]["minimax_head_chunks"] == 4
-    assert all(
-        not getattr(patch, "spark_kj_low_vram", False)
-        for patch in patched.block_patches.values()
-    )
 
 
 def test_spark_preserves_kjnodes_chunk_feedforward_object_patches():
@@ -1445,48 +1317,106 @@ def test_kj_low_vram_block_keeps_attention_owned_by_kjnodes(monkeypatch):
     ].spark_kj_low_vram
 
 
-@pytest.mark.parametrize("chunk_path", ["none", "chunked"])
-@pytest.mark.parametrize("requires_spark_attn", [False, True])
-def test_sol_node_delegates_to_comfyui_official_patch(
-    monkeypatch, chunk_path, requires_spark_attn,
-):
+@pytest.mark.parametrize("new_api", [False, True], ids=["legacy", "spark-aware"])
+@pytest.mark.parametrize("node_class", [
+    MiniMaxH3SparkAttentionSM86,
+    MiniMaxH3SparkAttentionSM89,
+    MiniMaxH3SparkAttentionSM120,
+    MiniMaxH3SolAttentionSM120,
+])
+def test_nodes_support_old_and_new_comfy_sparse_api(monkeypatch, new_api, node_class):
+    captured = {}
+
+    class LegacyPolicy:
+        def __init__(self, tau, topk_ratio, vsa, sigma_start, sigma_end,
+                     min_tokens, dense_blocks, sink_conditioning, extra_tokens, verbose):
+            captured.update(tau=tau, topk_ratio=topk_ratio, vsa=vsa,
+                            sigma_start=sigma_start, sigma_end=sigma_end,
+                            min_tokens=min_tokens, dense_blocks=dense_blocks,
+                            sink_conditioning=sink_conditioning, extra_tokens=extra_tokens)
+
+    class SparkAwarePolicy(LegacyPolicy):
+        def __init__(self, tau, topk_ratio, vsa, spark_attn, sigma_start, sigma_end,
+                     min_tokens, dense_blocks, sink_conditioning, extra_tokens, verbose):
+            super().__init__(tau, topk_ratio, vsa, sigma_start, sigma_end,
+                             min_tokens, dense_blocks, sink_conditioning, extra_tokens, verbose)
+            captured["spark_attn"] = spark_attn
+
+    def legacy_apply(model, *, tau, topk_ratio, vsa, start_percent, end_percent,
+                     min_tokens, dense_blocks, sink_conditioning, extra_tokens, verbose):
+        captured.update(tau=tau, topk_ratio=topk_ratio, vsa=vsa,
+                        start_percent=start_percent, end_percent=end_percent,
+                        min_tokens=min_tokens, dense_blocks=dense_blocks,
+                        sink_conditioning=sink_conditioning, extra_tokens=extra_tokens)
+        return model.clone()
+
+    def spark_aware_apply(model, *, tau, topk_ratio, vsa, spark_attn,
+                          start_percent, end_percent, min_tokens, dense_blocks,
+                          sink_conditioning, extra_tokens, verbose):
+        patched = legacy_apply(
+            model, tau=tau, topk_ratio=topk_ratio, vsa=vsa,
+            start_percent=start_percent, end_percent=end_percent,
+            min_tokens=min_tokens, dense_blocks=dense_blocks,
+            sink_conditioning=sink_conditioning, extra_tokens=extra_tokens, verbose=verbose,
+        )
+        captured["spark_attn"] = spark_attn
+        return patched
+
+    comfy = ModuleType("comfy")
+    comfy.patcher_extension = ModuleType("comfy.patcher_extension")
+    comfy.patcher_extension.CallbacksMP = SimpleNamespace(ON_CLEANUP="cleanup")
+    extras = ModuleType("comfy_extras")
+    sparse = ModuleType("comfy_extras.nodes_sparse_attention")
+    sparse.SparseAttnPatch = SparkAwarePolicy if new_api else LegacyPolicy
+    sparse.apply_block_sparse_attention = spark_aware_apply if new_api else legacy_apply
+    extras.nodes_sparse_attention = sparse
+    for name, module in (("comfy", comfy), ("comfy.patcher_extension", comfy.patcher_extension),
+                         ("comfy_extras", extras), ("comfy_extras.nodes_sparse_attention", sparse)):
+        monkeypatch.setitem(sys.modules, name, module)
+
+    model = _FakePatcher(MiniMaxH3Model())
+    is_sol = node_class is MiniMaxH3SolAttentionSM120
+    kwargs = {"tau": 1.0} if is_sol else {"topk_ratio": 0.2}
+    (patched,) = node_class().patch(
+        model=model, mode="fidelity", steps=20, warmup_mode="warmup_steps",
+        warmup_ratio=0.9, warmup_steps=4, dense_layers=1, min_tokens=4096,
+        strict=True, **kwargs,
+    )
+    assert patched is not model
+    if new_api:
+        assert captured["spark_attn"] is False
+    else:
+        assert "spark_attn" not in captured
+    assert captured["vsa"] is False
+    assert captured["tau"] == 1.0
+    assert captured["topk_ratio"] == (0.0 if is_sol else 0.2)
+    assert captured["min_tokens"] == 4096
+    assert captured["dense_blocks"] == {0}
+    assert captured["sink_conditioning"] == "exact_kv_and_rows"
+    assert captured["extra_tokens"] == 0
+    if is_sol:
+        assert captured["start_percent"] == 0.2
+        assert captured["end_percent"] == 1.0
+    else:
+        assert captured["sigma_start"] == 1.0
+        assert captured["sigma_end"] == 0.0
+        assert len(patched.block_patches) == 3
+        assert patched.callbacks[0][1] == "spark_h3_native_attention"
+
+
+def test_sol_node_delegates_to_comfyui_official_patch(monkeypatch):
     model = _FakePatcher(MiniMaxH3Model())
     model.model_options = {"transformer_options": {}}
     captured = {}
-    old_patch, installed_patch, unrelated_patch = object(), object(), object()
-    model.model_options["transformer_options"]["patches_replace"] = {
-        "dit": {("double_block", 0): old_patch, ("other_block", 0): unrelated_patch},
-    }
-    override = object()
 
     def official(model_arg, **kwargs):
-        assert "spark_attn" not in kwargs
         captured.update(kwargs)
-        patched = model_arg.clone()
-        patched.model_options["transformer_options"].update({
-            "optimized_attention_override": override,
-            "patches_replace": {"dit": {
-                **{("double_block", i): installed_patch for i in range(3)},
-                ("other_block", 0): unrelated_patch,
-            }},
-        })
-        return patched
+        return model_arg.clone()
 
-    def official_with_spark_attn(model_arg, *, spark_attn, **kwargs):
-        assert spark_attn is False
-        return official(model_arg, **kwargs)
-
-    comfy_extras = ModuleType("comfy_extras")
-    official_module = ModuleType("comfy_extras.nodes_sparse_attention")
-    official_module.apply_block_sparse_attention = (
-        official_with_spark_attn if requires_spark_attn else official
-    )
-    comfy_extras.nodes_sparse_attention = official_module
-    monkeypatch.setitem(sys.modules, "comfy_extras", comfy_extras)
-    monkeypatch.setitem(sys.modules, "comfy_extras.nodes_sparse_attention", official_module)
+    import comfy_extras.nodes_sparse_attention as official_module
+    monkeypatch.setattr(official_module, "apply_block_sparse_attention", official)
     (patched,) = MiniMaxH3SolAttentionSM120().patch(
-        model, "fidelity", 20, "warmup_steps", 0.9, 4, 1, 4096, True, 1.0,
-        chunk_path=chunk_path,
+        model, "fidelity", 20, "warmup_steps", 0.9, 4, 1, 4096, True, 1.0
     )
     assert patched is not model
     assert captured["tau"] == 1.0
@@ -1494,101 +1424,6 @@ def test_sol_node_delegates_to_comfyui_official_patch(
     assert captured["start_percent"] == 0.2
     assert captured["sink_conditioning"] == "exact_kv_and_rows"
     assert captured["extra_tokens"] == 0
-    options = patched.model_options["transformer_options"]
-    assert options["optimized_attention_override"] is override
-    assert options["patches_replace"]["dit"][("other_block", 0)] is unrelated_patch
-    assert (("double_block", 0) in options["patches_replace"]["dit"]) == (chunk_path == "chunked")
-    assert model.model_options["transformer_options"]["patches_replace"]["dit"][("double_block", 0)] is old_patch
-
-
-def test_sol_chunk_path_schema_and_validation():
-    optional = MiniMaxH3SolAttentionSM120.INPUT_TYPES()["optional"]
-    assert optional["chunk_path"][0] == ["none", "chunked"]
-    assert optional["chunk_path"][1]["default"] == "chunked"
-    for invalid in ("drop_k", "keep_k", True, None):
-        with pytest.raises(ValueError, match="Sol chunk_path"):
-            MiniMaxH3SolAttentionSM120().patch(
-                None, "dense", 20, "warmup_ratio", .2, 4, 0, 0, True, 1.,
-                chunk_path=invalid,
-            )
-
-
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
-@pytest.mark.parametrize("chunk_path", ["none", "chunked"])
-def test_sol_chunk_path_executes_official_cuda_kernel(monkeypatch, chunk_path):
-    import comfy_extras.nodes_sparse_attention as official
-    from comfy.ldm.minimax.model import Attention, rope_rotation_table
-    from comfy.model_patcher import set_model_options_patch_replace
-
-    torch.manual_seed(123)
-    tokens, heads, width = 165, 2, 256
-    attention = Attention(width, heads, 128, 1e-5, device="cuda",
-                          dtype=torch.bfloat16, operations=torch.nn).eval().requires_grad_(False)
-    diffusion = MiniMaxH3Model()
-    diffusion.blocks = [SimpleNamespace(attn=attention)]
-    model = _FakePatcher(diffusion)
-    monkeypatch.setattr(official, "MiniMaxH3Model", MiniMaxH3Model)
-    monkeypatch.setattr(official, "PRODUCER_CHUNK", 64)
-
-    def set_patch(self, patch, name, block_name, number, transformer_index=None):
-        self.model_options = set_model_options_patch_replace(
-            self.model_options, patch, name, block_name, number,
-            transformer_index=transformer_index,
-        )
-
-    monkeypatch.setattr(_FakePatcher, "set_model_patch_replace", set_patch)
-    counts = Counter()
-    for name in ("sol_attn", "sol_attn_chunked"):
-        original = getattr(official.ck, name)
-
-        def counted(*args, _name=name, _original=original, **kwargs):
-            counts[_name] += 1
-            return _original(*args, **kwargs)
-
-        monkeypatch.setattr(official.ck, name, counted)
-    (patched,) = MiniMaxH3SolAttentionSM120().patch(
-        model, "custom", 8, "warmup_ratio", .2, 2, 0, 0, True, 1.,
-        chunk_path=chunk_path,
-    )
-    options = patched.model_options["transformer_options"]
-    options.update({"block_index": 0, "minimax_h3_layout": SimpleNamespace(
-        seq_len=tokens, segments=[(0, 37, "text"), (37, tokens, "video")],
-    )})
-    h = torch.randn(tokens, width, device="cuda", dtype=torch.bfloat16)
-    rope = rope_rotation_table(torch.randn(tokens, 128, device="cuda"), torch.bfloat16)
-    projection_rows = []
-    hook = attention.qkv_proj.register_forward_pre_hook(
-        lambda _module, args: projection_rows.append(args[0].shape[0]))
-
-    def original_block(args):
-        return args.get("attention", attention)(
-            args["img"], rope_freqs=args["rope_freqs"],
-            transformer_options=args["transformer_options"],
-        )
-
-    try:
-        with torch.no_grad():
-            for sigma in (.9, .5, .4):
-                options["sigmas"] = torch.tensor([sigma])
-                args = {"img": h, "rope_freqs": rope, "transformer_options": options}
-                replacement = options.get("patches_replace", {}).get("dit", {}).get(("double_block", 0))
-                projection_rows.clear()
-                out = (original_block(args) if replacement is None else
-                       replacement(args, {"original_block": original_block}))
-                assert out.shape == h.shape and torch.isfinite(out).all()
-                if sigma == .9:
-                    assert not counts  # Official dense window still applies.
-                else:
-                    # Official chunked Sol bootstraps statistics in a first
-                    # projection pass; steady calls only need the producer pass.
-                    expected_rows = ([165] if chunk_path == "none" else
-                                     [64, 64, 37] * (2 if sigma == .5 else 1))
-                    assert projection_rows == expected_rows
-        expected = "sol_attn" if chunk_path == "none" else "sol_attn_chunked"
-        assert counts == {expected: 2}
-        assert model.model_options == {"transformer_options": {}}
-    finally:
-        hook.remove()
 
 
 def test_comfyui_module_has_no_legacy_attention_interface():

@@ -47,7 +47,17 @@ _DENSE_ATTENTION_FUNCTIONS = {
 }
 _SPARK_MODES = ("fidelity", "speed", "custom", "dense")
 _DEFAULT_SPARSE_SCOPE = "joint-video"
-_SPARSE_SCOPES = (_DEFAULT_SPARSE_SCOPE, "target-video")
+_SPARSE_SCOPES = (_DEFAULT_SPARSE_SCOPE, "sep-video")
+
+
+def _comfy_spark_attn_kwargs(factory):
+    """Keep ComfyUI's own Spark mode off on versions that expose it."""
+    return {"spark_attn": False} if "spark_attn" in inspect.signature(factory).parameters else {}
+
+
+def _normalize_sparse_scope(value):
+    # Retired target-only workflows migrate to the joint-video behavior.
+    return _DEFAULT_SPARSE_SCOPE if value in ("target-video", "target", "ref+target") else value
 
 
 class _Unsupported(RuntimeError):
@@ -56,11 +66,6 @@ class _Unsupported(RuntimeError):
 
 class _Incompatible(_Unsupported):
     pass
-
-
-def _comfy_spark_attn_kwargs(factory):
-    """Keep ComfyUI's own Spark mode off on versions that expose it."""
-    return {"spark_attn": False} if "spark_attn" in inspect.signature(factory).parameters else {}
 
 
 def _dense_attention_override(backend: str):
@@ -297,7 +302,7 @@ def _dense_grid_order(
 
 
 def _make_ref_target_spark_layout(
-    layout, sequence_length: int, device: torch.device
+    layout, sequence_length: int, device: torch.device, *, separate: bool = False
 ) -> ComfyPackedLayout:
     """Pack reference-video and target-video rows into Spark's sparse prefix.
 
@@ -315,7 +320,7 @@ def _make_ref_target_spark_layout(
         if not isinstance(segment, (tuple, list)) or len(segment) != 3:
             raise _Incompatible("minimax_h3_layout has an invalid segment table")
         start, stop, kind = int(segment[0]), int(segment[1]), str(segment[2])
-        # ComfyUI's PackedLayout always includes the leading text span.
+        # PackedLayout keeps the leading text segment even for zero text tokens.
         empty_text = index == 0 and kind == "text" and start == stop == 0
         if start != next_start or (stop <= start and not empty_text):
             raise _Incompatible("minimax_h3_layout has a non-contiguous segment table")
@@ -324,28 +329,27 @@ def _make_ref_target_spark_layout(
     if next_start != sequence_length:
         raise _Incompatible("minimax_h3_layout segment table does not cover the sequence")
 
-    reference_segments = [segment for segment in normalized if segment[2] == "ref_img"]
-    if not reference_segments:
-        # FL2VA keyframes use "cond". Move only the target positions to the device.
-        return _make_target_spark_layout(layout, sequence_length, device)
-
     target_segments = [segment for segment in normalized if segment[2] == "video"]
     if len(target_segments) != 1:
         raise _Incompatible("minimax_h3_layout does not contain exactly one target video segment")
     position_ids = getattr(layout, "position_ids", None)
     if not torch.is_tensor(position_ids) or position_ids.shape != (sequence_length, 3):
         raise _Incompatible("minimax_h3_layout.position_ids has an unexpected shape")
-    position_ids = position_ids.to(device=device)
-
-    reference_video_segments = [
-        segment
-        for segment in reference_segments
-        if position_ids[segment[0]:segment[1], 0].unique().numel() > 1
-    ]
+    # Inspect each span on PackedLayout's CPU tensor before any device transfer.
+    # Adjacent comparisons also handle reordered rows without sorting or unique().
+    reference_video_segments = []
+    for start, stop, kind in normalized:
+        if kind == "ref_img":
+            times = position_ids[start:stop, 0]
+            if not torch.equal(times[1:], times[:-1]):
+                reference_video_segments.append((start, stop, kind))
     if not reference_video_segments:
-        # Static reference images also keep the target-only direct-output path.
+        # With only static reference images (or no visual reference),
+        # joint-video must remain identical to target-only, including the
+        # direct-output optimization.
         return _make_target_spark_layout(layout, sequence_length, device)
 
+    position_ids = position_ids.to(device=device)
     sparse_segments = (*reference_video_segments, target_segments[0])
     ordered_segments = []
     ordered_positions = []
@@ -362,7 +366,7 @@ def _make_ref_target_spark_layout(
     sparse = torch.cat(ordered_segments)
     sparse_positions = torch.cat(ordered_positions)
     _, grid, order, is_dense = _dense_grid_order(position_ids, sparse)
-    if is_dense:
+    if is_dense and not separate:
         sparse = sparse.index_select(0, order)
         sparse_positions = position_ids.index_select(0, sparse)
     else:
@@ -386,21 +390,32 @@ def _make_ref_target_spark_layout(
         # Reference and target rows are not one contiguous span in ComfyUI's
         # native order, so the single-span direct-output optimization is unsafe.
         video_start=None,
+        role_sizes=(sum(stop - start for start, stop, _ in reference_video_segments),
+                    target_segments[0][1] - target_segments[0][0]) if separate else None,
+        role_grids=(
+            _role_grid(position_ids, torch.cat(ordered_segments[:-1])),
+            _dense_grid_order(position_ids, ordered_segments[-1])[1],
+        ) if separate else None,
     )
 
 
+def _role_grid(position_ids, indices):
+    _, grid, order, dense = _dense_grid_order(position_ids, indices)
+    # Multiple reference segments can form a dense grid while their segment
+    # order differs from canonical spatial order. Do not feed that ordering
+    # into a spatial initial-order planner under an incorrect grid shape.
+    canonical = torch.equal(order, torch.arange(indices.numel(), device=indices.device))
+    return grid if dense and canonical else (1, 1, indices.numel())
+
+
 def _make_spark_layout(
-    layout,
-    sequence_length: int,
-    device: torch.device,
-    sparse_scope: str = _DEFAULT_SPARSE_SCOPE,
+    layout, sequence_length: int, device: torch.device, sparse_scope=_DEFAULT_SPARSE_SCOPE
 ) -> ComfyPackedLayout:
-    if sparse_scope == "target-video":
-        return _make_target_spark_layout(layout, sequence_length, device)
-    if sparse_scope == "joint-video":
-        return _make_ref_target_spark_layout(layout, sequence_length, device)
-    raise ValueError(
-        f"sparse_scope must be one of {', '.join(_SPARSE_SCOPES)}; got {sparse_scope!r}"
+    sparse_scope = _normalize_sparse_scope(sparse_scope)
+    if sparse_scope not in _SPARSE_SCOPES:
+        raise ValueError(f"sparse_scope must be one of {_SPARSE_SCOPES}")
+    return _make_ref_target_spark_layout(
+        layout, sequence_length, device, separate=sparse_scope == "sep-video"
     )
 
 
@@ -414,12 +429,8 @@ class _RunState:
     warmup_steps: int = 4
     sparse_scope: str = _DEFAULT_SPARSE_SCOPE
     producer_chunk: int = _PRODUCER_CHUNK
-    chunk_path: str = "none"
     previous_sigma: float | None = None
     layout_cache: dict[tuple[int, int, str, str], ComfyPackedLayout] = field(
-        default_factory=dict
-    )
-    chunked_stats: dict[tuple[int, ...], tuple[torch.Tensor, torch.Tensor]] = field(
         default_factory=dict
     )
 
@@ -441,7 +452,6 @@ class _RunState:
         reblock_layout: str = "q_reuse_k",
         sparse_scope: str = _DEFAULT_SPARSE_SCOPE,
         producer_chunk: int = _PRODUCER_CHUNK,
-        chunk_path: str = "none",
         target_capability: tuple[int, int] = (12, 0),
     ):
         if warmup_mode not in ("warmup_ratio", "warmup_steps"):
@@ -452,12 +462,9 @@ class _RunState:
             raise ValueError("warmup_steps must be a nonnegative integer")
         if type(producer_chunk) is not int or producer_chunk <= 0 or producer_chunk % 64:
             raise ValueError("producer_chunk must be a positive multiple of 64")
-        if chunk_path not in ("none", "keep_k", "drop_k"):
-            raise ValueError("chunk_path must be 'none', 'keep_k' or 'drop_k'")
+        sparse_scope = _normalize_sparse_scope(sparse_scope)
         if sparse_scope not in _SPARSE_SCOPES:
-            raise ValueError(
-                f"sparse_scope must be one of {', '.join(_SPARSE_SCOPES)}"
-            )
+            raise ValueError(f"sparse_scope must be one of {_SPARSE_SCOPES}")
         layout_reuse = {
             "q_reuse_k": "q_from_k",
             "q_from_k": "q_from_k",
@@ -466,14 +473,6 @@ class _RunState:
         if layout_reuse is None:
             raise ValueError(
                 "reblock_layout must be 'q_reuse_k' or 'independent'"
-            )
-        if chunk_path != "none" and (
-            ablation_mode != "full" or layout_reuse != "q_from_k"
-            or midpoint_direction_mode != "legacy"
-        ):
-            raise ValueError(
-                "Spark chunked requires ablation_mode='full', reblock_layout='q_reuse_k' "
-                "and midpoint_direction_mode='legacy'"
             )
         # ComfyUI's steps and the Diffusers installer's num_denoise_steps both
         # count actual model evaluations, so warmup uses this value directly.
@@ -509,7 +508,6 @@ class _RunState:
             warmup_mode=warmup_mode, warmup_steps=warmup_steps,
             sparse_scope=sparse_scope,
             producer_chunk=producer_chunk,
-            chunk_path=chunk_path,
         )
         state.controller.reblock_enabled = ablation_mode in (
             "full", "full_reuse2", "full_group841", "reblock_only"
@@ -544,7 +542,6 @@ class _RunState:
         if new_run:
             self.controller.reset()
             self.layout_cache.clear()
-            self.chunked_stats.clear()
             next_index = 0
         self.controller.evaluation_index = next_index
         self.previous_sigma = sigma
@@ -593,12 +590,6 @@ class _ActivationLog:
 def _native_spark_eligible(attn, x, rope_freqs, transformer_options, layer, policy, state, strict):
     if layer == 0:
         state.begin_evaluation(transformer_options)
-        if os.environ.get("H3_SPARK_MEMORY_TRACE") == "1" and torch.is_tensor(x) and x.is_cuda:
-            torch.cuda.reset_peak_memory_stats(x.device)
-            log.info("[Spark-H3 memory] eval=%d phase=begin allocated_mib=%.1f reserved_mib=%.1f",
-                     state.controller.evaluation_index,
-                     torch.cuda.memory_allocated(x.device) / 2**20,
-                     torch.cuda.memory_reserved(x.device) / 2**20)
     if not torch.is_tensor(x) or x.ndim != 2:
         if strict:
             raise _Incompatible("attention input is not a rank-2 tensor")
@@ -677,11 +668,17 @@ def _native_spark_qkv(
         if not getattr(_native_spark_qkv, "_bsa_original_logged", False):
             print("H3_SPARK_BSA_ORIGINAL_PRODUCER active: original sol_producer_kernel plus BF16 QKV, Spark downstream", flush=True)
             _native_spark_qkv._bsa_original_logged = True
-        bsa_plan = ck._C.sol_attn_plan(1, tokens, heads)
+        # Kitchen 0.2.45 also exports the upstream Sol ABI. Its workspace
+        # must not be passed to the Spark D128 materializer.
+        if hasattr(ck._C, "spark_sol_attn_plan"):
+            plan, begin = ck._C.spark_sol_attn_plan, ck._C.spark_sol_producer_begin
+        else:
+            plan, begin = ck._C.sol_attn_plan, ck._C.sol_producer_begin
+        bsa_plan = plan(1, tokens, heads)
         bsa_workspace = torch.empty(bsa_plan["total"], dtype=torch.uint8, device=x.device)
         stale_kmean = torch.zeros((heads, head_dim), dtype=torch.float32, device=x.device)
         stale_vscale = torch.ones((heads, head_dim), dtype=torch.float32, device=x.device)
-        ck._C.sol_producer_begin(wrap(bsa_workspace), 1, tokens, heads, stream, 0)
+        begin(wrap(bsa_workspace), 1, tokens, heads, stream, 0)
 
     with comfy.model_prefetch.pause_malloc_graph():
         for start in range(0, tokens, producer_chunk):
@@ -817,32 +814,21 @@ def _native_spark_attention(attn, x, rope_freqs, transformer_options, layer, sta
     layout = state.spark_layout(
         transformer_options["minimax_h3_layout"], x.shape[0], x.device
     )
-    if state.chunk_path != "none":
-        try:
-            from .comfyui_spark_split import native_split_attention
-        except ImportError:
-            from comfyui_spark_split import native_split_attention
-        output = native_split_attention(
-            attn, x, rope_freqs, layout, layer, state, state.chunk_path,
-            head_chunks=(transformer_options.get("minimax_head_chunks", 1)
-                         if isinstance(transformer_options, dict) else 1),
-        )
-    else:
-        qkv_profile = None
-        if os.environ.get("SPARK_PROFILE_REBLOCK") == "1":
-            qkv_start = torch.cuda.Event(enable_timing=True)
-            qkv_end = torch.cuda.Event(enable_timing=True)
-            qkv_start.record()
-            qkv_profile = ("qkv_materialize", qkv_start, qkv_end)
-        q, k, v = _native_spark_qkv(
-            attn, x, rope_freqs, layout.permutation,
-            producer_chunk=state.producer_chunk,
-            video_start=layout.video_start, video_tokens=layout.video_tokens,
-        )
-        if qkv_profile is not None:
-            qkv_profile[2].record()
-            state.controller.reblock_profile.append(qkv_profile)
-        output = comfy_kitchen_spark_attention(state.controller, q, k, v, layout, layer)
+    qkv_profile = None
+    if os.environ.get("SPARK_PROFILE_REBLOCK") == "1":
+        qkv_start = torch.cuda.Event(enable_timing=True)
+        qkv_end = torch.cuda.Event(enable_timing=True)
+        qkv_start.record()
+        qkv_profile = ("qkv_materialize", qkv_start, qkv_end)
+    q, k, v = _native_spark_qkv(
+        attn, x, rope_freqs, layout.permutation,
+        producer_chunk=state.producer_chunk,
+        video_start=layout.video_start, video_tokens=layout.video_tokens,
+    )
+    if qkv_profile is not None:
+        qkv_profile[2].record()
+        state.controller.reblock_profile.append(qkv_profile)
+    output = comfy_kitchen_spark_attention(state.controller, q, k, v, layout, layer)
     unpack_profile = None
     if os.environ.get("SPARK_PROFILE_REBLOCK") == "1":
         unpack_start = torch.cuda.Event(enable_timing=True)
@@ -1019,17 +1005,6 @@ def _make_native_spark_block_patch(
             block.attn, h, rope_freqs, transformer_options, layer, state, activation_log
         )
 
-    if getattr(state, 'chunk_path', 'none') == 'drop_k':
-        def selflift_group(project, tokens, rope, options, head_start, head_end, chunk):
-            try:
-                from .comfyui_spark_split import selflift_drop_k_group
-            except ImportError:
-                from comfyui_spark_split import selflift_drop_k_group
-            return selflift_drop_k_group(
-                block.attn, state, layer, activation_log, project, tokens, rope, options,
-                head_start, head_end, chunk)
-        attention.selflift_drop_k = selflift_group
-
     def block_patch(args, extra):
         reason, warn = _native_spark_eligible(
             block.attn,
@@ -1046,16 +1021,9 @@ def _make_native_spark_block_patch(
                             f"dense ({args['img'].shape[0]} tokens): {reason}")
             if warn:
                 activation_log.miss(reason)
-            result = extra["original_block"](
+            return extra["original_block"](
                 _dense_block_args(args, dense_attention_override)
             )
-            if layer == 49 and os.environ.get("H3_SPARK_MEMORY_TRACE") == "1":
-                device = args["img"].device
-                log.info("[Spark-H3 memory] eval=%d phase=dense_end peak_allocated_mib=%.1f reserved_mib=%.1f",
-                         state.controller.evaluation_index,
-                         torch.cuda.max_memory_allocated(device) / 2**20,
-                         torch.cuda.memory_reserved(device) / 2**20)
-            return result
         try:
             result = extra["original_block"]({**args, "attention": attention})
             # Emit the counters at the end of every sparse model evaluation.
@@ -1063,12 +1031,6 @@ def _make_native_spark_block_patch(
             # after a prompt has finished and cannot be used as a prompt-level
             # validation boundary.
             if layer == 49:
-                if os.environ.get("H3_SPARK_MEMORY_TRACE") == "1":
-                    device = args["img"].device
-                    log.info("[Spark-H3 memory] eval=%d phase=sparse_end peak_allocated_mib=%.1f reserved_mib=%.1f",
-                             state.controller.evaluation_index,
-                             torch.cuda.max_memory_allocated(device) / 2**20,
-                             torch.cuda.memory_reserved(device) / 2**20)
                 log.info(
                     "[Spark-H3] execution summary: evaluations=%d "
                     "warmup_evaluations=%d counts=%s unexpected_fallbacks=%s",
@@ -1095,6 +1057,13 @@ class MiniMaxH3SparkAttentionSM120:
     """Run Spark through ComfyUI's native MiniMax-H3 block-patch architecture."""
 
     TARGET_CAPABILITY = (12, 0)
+
+    @classmethod
+    def VALIDATE_INPUTS(cls, sparse_scope=_DEFAULT_SPARSE_SCOPE):
+        # Accept retired API values without exposing them in the dropdown.
+        if _normalize_sparse_scope(sparse_scope) in _SPARSE_SCOPES:
+            return True
+        return f"sparse_scope must be one of {_SPARSE_SCOPES}"
 
     @classmethod
     def INPUT_TYPES(cls):
@@ -1162,20 +1131,14 @@ class MiniMaxH3SparkAttentionSM120:
                 "reblock_layout": (["q_reuse_k", "independent"],
                                    {"default": "q_reuse_k",
                                     "tooltip": "reblock 布局：q_reuse_k 只构造 K 侧布局并让 Q 复用，减少 M2、树构建和索引开销；independent 分别构造 Q/K 布局，用于兼容旧结果。"}),
-                "sparse_scope": (
-                    list(_SPARSE_SCOPES),
-                    {"default": _DEFAULT_SPARSE_SCOPE,
-                     "tooltip": "稀疏视觉范围：joint-video（默认）联合稀疏参考视频与目标视频；target-video 仅稀疏目标视频。旧工作流已保存的选择会保留；Ref2VA 用户可手动切换到 joint-video。无参考视频时两者路径相同；静态参考图、文本和音频保持 exact。"},
-                ),
                 "producer_chunk": (
                     "INT",
                     {"default": _PRODUCER_CHUNK, "min": 64, "max": 262144, "step": 64,
                      "tooltip": "Spark Q/K/V producer 每次处理的 token 数。默认 16384；较小值可能降低临时显存，但会增加分块调用开销。必须是 64 的正整数倍。"},
                 ),
-                "chunk_path": (
-                    ["none", "drop_k"],
-                    {"default": "none",
-                     "tooltip": "none：使用非分块 Spark。drop_k：规划阶段不保留完整原始 K；完成 reblock 后释放 K2 特征表，再分块重算 QKV、执行 BSA/reweight。要求 full、q_reuse_k、legacy midpoint。"},
+                "sparse_scope": (
+                    list(_SPARSE_SCOPES),
+                    {"default": _DEFAULT_SPARSE_SCOPE, "tooltip": "joint-video：联合 Reblock/Reweight；sep-video：参考与目标视频分别 Reblock，共享 Top-K 候选池，按 query role 使用两套 Reweight 统计。两侧尾 tokens 保持 exact。"},
                 ),
             },
         }
@@ -1214,12 +1177,9 @@ class MiniMaxH3SparkAttentionSM120:
         midpoint_direction_mode="legacy",
         reblock_layout="q_reuse_k",
         dense_backend="inherit",
-        sparse_scope=_DEFAULT_SPARSE_SCOPE,
         producer_chunk=_PRODUCER_CHUNK,
-        chunk_path="none",
+        sparse_scope=_DEFAULT_SPARSE_SCOPE,
     ):
-        if chunk_path not in ("none", "drop_k"):
-            raise ValueError("chunk_path must be 'none' or 'drop_k'")
         if _spark_mode_is_dense(str(mode)):
             return (model,)
         blocks = _h3_blocks(model, "Spark-H3")
@@ -1243,7 +1203,6 @@ class MiniMaxH3SparkAttentionSM120:
             reblock_layout=str(reblock_layout),
             sparse_scope=str(sparse_scope),
             producer_chunk=int(producer_chunk),
-            chunk_path=chunk_path,
             target_capability=self.TARGET_CAPABILITY,
         )
         if kj_low_vram_forward is not None:
@@ -1271,13 +1230,9 @@ class MiniMaxH3SparkAttentionSM120:
         )
         dense_attention_override = _dense_attention_override(str(dense_backend))
         activation_log = _ActivationLog()
-        # Direct Spark composes at KJNodes' post-projection attention hook.
-        # Split Spark instead keeps KJ's block-level early-release forward and
-        # performs head-group plus token-chunk projection itself, because both
-        # drop_k and keep_k need phase-specific access to qkv_proj.
         block_patch_factory = (
             _make_kj_low_vram_spark_block_patch
-            if kj_low_vram_forward is not None and chunk_path == "none"
+            if kj_low_vram_forward is not None
             else _make_native_spark_block_patch
         )
         for layer, block in enumerate(blocks):
@@ -1299,7 +1254,6 @@ class MiniMaxH3SparkAttentionSM120:
             state.controller.reset()
             state.previous_sigma = None
             state.layout_cache.clear()
-            state.chunked_stats.clear()
             activation_log.reset()
 
         patched.add_callback_with_key(
@@ -1309,13 +1263,12 @@ class MiniMaxH3SparkAttentionSM120:
         )
         log.info(
             "[Spark-H3] installed ComfyUI-native producer on %d H3 blocks "
-            "(profile %s, mode %s, sparse scope %s, producer chunk %d, chunk path %s, tail %s, anchor %s, approximation %s, midpoint %s, reblock %s, Top-K %s, warmup %s, dense backend %s, dense blocks %s, KJ low-VRAM %s)",
+            "(profile %s, mode %s, sparse scope %s, producer chunk %d, tail %s, anchor %s, approximation %s, midpoint %s, reblock %s, Top-K %s, warmup %s, dense backend %s, dense blocks %s, KJ low-VRAM %s)",
             len(blocks),
             str(mode),
             str(ablation_mode),
             state.sparse_scope,
             state.producer_chunk,
-            chunk_path,
             str(video_tail_mode),
             state.controller.config.global_anchor_dtype,
             str(tail_granularity),
@@ -1344,11 +1297,6 @@ class MiniMaxH3SolAttentionSM120(MiniMaxH3SparkAttentionSM120):
         required.pop("topk_blocks")
         inputs["optional"].pop("sparse_scope")
         inputs["optional"].pop("producer_chunk")
-        inputs["optional"]["chunk_path"] = (
-            ["none", "chunked"],
-            {"default": "chunked",
-             "tooltip": "chunked：沿用官方 H3 分块 producer。none：使用原始 H3 QKV 投影，由官方 attention override 调用非分块 sol_attn。"},
-        )
         inputs["optional"].pop("dense_backend")
         inputs["optional"].pop("tail_granularity")
         inputs["optional"].pop("reblock_layout")
@@ -1360,8 +1308,8 @@ class MiniMaxH3SolAttentionSM120(MiniMaxH3SparkAttentionSM120):
 
     DESCRIPTION = (
         "Compatibility alias for ComfyUI's official MiniMax H3 Sol-Attn "
-        "implementation. chunk_path=chunked uses its H3 block patch and producer; "
-        "none uses native H3 QKV projection and the official Sol attention override."
+        "implementation. It uses the official block patch, chunked producer, "
+        "and comfy-kitchen kernel; no Spark-H3 Triton/CuTe backend is reachable."
     )
 
     def patch(
@@ -1376,10 +1324,7 @@ class MiniMaxH3SolAttentionSM120(MiniMaxH3SparkAttentionSM120):
         min_tokens,
         strict,
         tau,
-        chunk_path="chunked",
     ):
-        if chunk_path not in ("none", "chunked"):
-            raise ValueError("Sol chunk_path must be 'none' or 'chunked'")
         if _spark_mode_is_dense(str(mode)):
             return (model,)
         blocks = _h3_blocks(model, "Spark-H3 Sol")
@@ -1387,7 +1332,7 @@ class MiniMaxH3SolAttentionSM120(MiniMaxH3SparkAttentionSM120):
         from comfy_extras.nodes_sparse_attention import apply_block_sparse_attention
 
         # All actual patching and attention execution belongs to ComfyUI's
-        # official node. Spark and BSA now share the same 0..1 progress scale.
+        # official node, whose start/end percentages use the 0..1 progress scale.
         steps = int(steps)
         if str(warmup_mode) == "warmup_steps":
             if int(warmup_steps) < 0:
@@ -1414,22 +1359,10 @@ class MiniMaxH3SolAttentionSM120(MiniMaxH3SparkAttentionSM120):
             verbose=True,
             **_comfy_spark_attn_kwargs(apply_block_sparse_attention),
         )
-        if chunk_path == "none":
-            # The official override already calls sol_attn on materialized QKV.
-            # Remove only the H3 producer replacements installed above so that
-            # the model's attention forward reaches that override naturally.
-            options = patched.model_options["transformer_options"]
-            replacements = dict(options.get("patches_replace", {}))
-            dit = dict(replacements.get("dit", {}))
-            for layer in range(len(blocks)):
-                dit.pop(("double_block", layer), None)
-            replacements["dit"] = dit
-            options["patches_replace"] = replacements
         log.info(
             "[Spark-H3 Sol] delegated %d MiniMax H3 blocks to ComfyUI's official Sol patch "
-            "(chunk path %s, tau %.2f, warmup %.0f%%, dense layers %d)",
+            "(tau %.2f, warmup %.0f%%, dense layers %d)",
             len(blocks),
-            chunk_path,
             float(tau),
             100.0 * effective_warmup_ratio,
             int(dense_layers),
@@ -1461,100 +1394,6 @@ class MiniMaxH3SparkAttentionSM86(MiniMaxH3SparkAttentionSM120):
         "(SM86). Connect it after "
         "UNETLoader and set steps to the sampler's model-evaluation count."
     )
-
-
-class MiniMaxH3BSAAllExactScheduled:
-    """Dense reference with Spark's warmup/layer gates and BSA exact active calls."""
-
-    @classmethod
-    def INPUT_TYPES(cls):
-        return {"required": {
-            "model": ("MODEL",),
-            "steps": ("INT", {"default": 20, "min": 1, "max": 200}),
-            "warmup_percent": ("FLOAT", {"default": 20.0, "min": 0.0, "max": 100.0}),
-            "dense_layers": ("INT", {"default": 1, "min": 0, "max": 50}),
-            "min_tokens": ("INT", {"default": 12288, "min": 0, "max": 262144}),
-        }}
-
-    RETURN_TYPES = ("MODEL",)
-    FUNCTION = "patch"
-    CATEGORY = "model_patches/attention"
-    DESCRIPTION = "Experiment control: SDPA for warmup and dense layers; full-sink BSA for active H3 attention."
-
-    def patch(self, model, steps, warmup_percent, dense_layers, min_tokens):
-        diffusion_model = model.get_model_object("diffusion_model")
-        blocks = getattr(diffusion_model, "blocks", None)
-        if diffusion_model.__class__.__name__ != "MiniMaxH3Model" or blocks is None:
-            raise TypeError("BSA all-exact scheduled control requires MiniMaxH3Model")
-        if dense_layers > len(blocks):
-            raise ValueError("dense_layers exceeds H3 block count")
-
-        import comfy.patcher_extension
-        from comfy_extras.nodes_sparse_attention import SparseAttnPatch, h3_eligible, h3_sparse_attention
-
-        steps = int(steps)
-        warmup_count = min(steps, math.ceil(steps * float(warmup_percent) / 100.0))
-        policy = SparseAttnPatch(
-            tau=1.0, topk_ratio=0.0, vsa=False,
-            sigma_start=float("inf"), sigma_end=-float("inf"),
-            min_tokens=0, dense_blocks=set(), sink_conditioning="off",
-            extra_tokens=0, verbose=True, all_exact=True,
-            **_comfy_spark_attn_kwargs(SparseAttnPatch),
-        )
-        state = {"evaluation_index": -1, "previous_sigma": None}
-        patched = model.clone()
-
-        def advance(transformer_options):
-            sigmas = (transformer_options or {}).get("sigmas")
-            sigma = float(sigmas.flatten()[0]) if torch.is_tensor(sigmas) and sigmas.numel() else None
-            next_index = state["evaluation_index"] + 1
-            new_run = next_index >= steps
-            if sigma is not None and state["previous_sigma"] is not None:
-                new_run = new_run or sigma > state["previous_sigma"] + 1e-7
-            if new_run:
-                next_index = 0
-                policy.reset()
-            state["evaluation_index"] = next_index
-            state["previous_sigma"] = sigma
-            log.info("[BSA-all-exact] evaluation %d/%d: %s; first %d layers SDPA",
-                     next_index + 1, steps,
-                     "SDPA warmup" if next_index < warmup_count else "BSA active",
-                     dense_layers)
-
-        for layer, block in enumerate(blocks):
-            def make_block_patch(layer=layer, block=block):
-                def attention(h, rope_freqs=None, transformer_options={}):
-                    return h3_sparse_attention(
-                        block.attn, h, rope_freqs, transformer_options, policy, layer)
-
-                def block_patch(args, extra):
-                    if layer == 0:
-                        advance(args["transformer_options"])
-                    if (state["evaluation_index"] < warmup_count
-                            or layer < dense_layers
-                            or args["img"].shape[0] < min_tokens):
-                        return extra["original_block"](args)
-                    if not h3_eligible(block.attn, args["img"], args["rope_freqs"],
-                                       args["transformer_options"], policy, layer):
-                        raise RuntimeError(f"BSA all-exact expected active H3 layer {layer}, but it was ineligible")
-                    return extra["original_block"]({**args, "attention": attention})
-
-                return block_patch
-
-            patched.set_model_patch_replace(make_block_patch(), "dit", "double_block", layer)
-
-        def cleanup(_model_patcher):
-            policy.reset()
-            state["evaluation_index"] = -1
-            state["previous_sigma"] = None
-
-        patched.add_callback_with_key(
-            comfy.patcher_extension.CallbacksMP.ON_CLEANUP,
-            "bsa_all_exact_scheduled_attention", cleanup,
-        )
-        log.info("[BSA-all-exact] installed on %d H3 layers (warmup %d/%d, dense layers %d, min_tokens %d)",
-                 len(blocks), warmup_count, steps, dense_layers, min_tokens)
-        return (patched,)
 
 
 class SaveMiniMaxH3AVLatentCache:
@@ -1670,7 +1509,6 @@ NODE_CLASS_MAPPINGS = {
     "MiniMaxH3SparkAttentionSM89": MiniMaxH3SparkAttentionSM89,
     "MiniMaxH3SparkAttentionSM86": MiniMaxH3SparkAttentionSM86,
     "MiniMaxH3SolAttentionSM120": MiniMaxH3SolAttentionSM120,
-    "MiniMaxH3BSAAllExactScheduled": MiniMaxH3BSAAllExactScheduled,
     "SaveMiniMaxH3AVLatentCache": SaveMiniMaxH3AVLatentCache,
     "LoadMiniMaxH3AVLatentCache": LoadMiniMaxH3AVLatentCache,
     "SaveVideoLosslessUltrafast": SaveVideoLosslessUltrafast,
@@ -1681,7 +1519,6 @@ NODE_DISPLAY_NAME_MAPPINGS = {
     "MiniMaxH3SparkAttentionSM89": "MiniMax H3 Spark Attention (SM89)",
     "MiniMaxH3SparkAttentionSM86": "MiniMax H3 Spark Attention (SM86)",
     "MiniMaxH3SolAttentionSM120": "MiniMax H3 Sol Attention (Official Compatibility)",
-    "MiniMaxH3BSAAllExactScheduled": "MiniMax H3 BSA All-Exact (Scheduled Dense Control)",
     "SaveMiniMaxH3AVLatentCache": "Save MiniMax H3 AV Latent Cache",
     "LoadMiniMaxH3AVLatentCache": "Load MiniMax H3 AV Latent Cache",
     "SaveVideoLosslessUltrafast": "Save Video Lossless (Ultrafast)",

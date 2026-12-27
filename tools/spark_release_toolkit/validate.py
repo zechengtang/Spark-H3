@@ -11,11 +11,13 @@ import subprocess
 import sys
 from pathlib import Path
 
-from config import KIT, PLATFORM, wheel_implementation
+from config import KIT, PLATFORM, SUPPORTED_KITCHEN_IMPLEMENTATIONS, wheel_implementation
 
 
-SUPPORTED_COMFYUI_SERIES = {"0.38", "0.39", "0.40", "0.42", "0.43", "0.44"}
-SUPPORTED_KITCHEN_IMPLEMENTATIONS = ("0.2.37", "0.2.39")
+SUPPORTED_COMFYUI_SERIES = {
+    "0.38", "0.39", "0.40", "0.42", "0.43", "0.44", "0.45", "0.46",
+    "0.47", "0.48",
+}
 
 
 def comfy_identity(root: Path) -> str:

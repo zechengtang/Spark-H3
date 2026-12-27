@@ -41,7 +41,7 @@ jobs:
       - name: Verify publishing sources
         run: |
           python -m py_compile tools/build_comfyui_package.py comfyui/install.py \
-            comfyui/kernel_builder.py comfyui/package_manager.py
+            comfyui/kernel_builder.py comfyui/package_manager.py comfyui/kitchen_upgrade.py
           ruff check --select E702 \
             h3_sparse_attention/landmark_v2_cosine_fast.py \
             h3_sparse_attention/landmark_v2_cosine_triton.py \
@@ -85,6 +85,7 @@ jobs:
           assert metadata["project"]["name"] == "comfyui-spark-h3"
           assert metadata["project"]["version"] == version
           assert metadata["tool"]["comfy"]["PublisherId"] == "zechengtang"
+          assert metadata["tool"]["comfy"]["requires-comfyui"] == ">=0.38.0,<0.49.0,!=0.41.*"
           assert identity["distribution"] == "registry"
           assert identity["backend_source"] == "github-release"
           assert identity["backend_release_tag"] == os.environ["BACKEND_RELEASE_TAG"]
@@ -94,11 +95,16 @@ jobs:
           assert not (package / "wheelhouse").exists()
           assert len(list((package / "workflows").glob("*.json"))) == 15
           assert (package / "package_manager.py").is_file()
+          assert (package / "kitchen_upgrade.py").is_file()
+          assert {path.name for path in (package / "patches").glob("*.patch")} == {
+              "comfy-kitchen-spark-v0.2.36.patch", "comfy-kitchen-spark-v0.2.45.patch",
+          }
           archive = Path(f"dist/registry/ComfyUI-Spark-H3-{version}-registry.zip")
           with zipfile.ZipFile(archive) as bundle:
               assert bundle.testzip() is None
               assert "pyproject.toml" in bundle.namelist()
               assert "package_manager.py" in bundle.namelist()
+              assert "kitchen_upgrade.py" in bundle.namelist()
           PY
           sha256sum "dist/registry/ComfyUI-Spark-H3-${PACKAGE_VERSION}-registry.zip"
 

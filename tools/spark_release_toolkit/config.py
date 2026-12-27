@@ -19,7 +19,8 @@ CAPABILITY = tuple(IDENTITY["capability"])
 ELF_ARCH = "sm_" + ARCH[2:]
 NODE = "MiniMaxH3SparkAttention" + ARCH.upper()
 ACTIVATION = f"[Spark-H3] active on {ARCH.upper()}"
-LOCAL_VERSION = f"spark.h3.{ARCH}.{CUDA_TAG}.1"
+LOCAL_VERSION = f"spark.h3.{ARCH}.{CUDA_TAG}.2"
+SUPPORTED_KITCHEN_IMPLEMENTATIONS = ("0.2.37", "0.2.45")
 RESULTS = Path(os.environ.get("SPARK_RESULTS", str(KIT / "results"))).resolve()
 WHEEL = Path(os.environ["SPARK_WHEEL"]).resolve() if "SPARK_WHEEL" in os.environ else None
 PORT = int(os.environ.get("SPARK_TEST_PORT", "8628"))
@@ -39,10 +40,10 @@ def wheel_implementation(wheel_name: str) -> str | None:
     import re
 
     match = re.fullmatch(
-        rf"spark_h3_kitchen-(0\.2\.(?:37|39))\+{re.escape(LOCAL_VERSION)}-.*-"
+        rf"spark_h3_kitchen-(\d+\.\d+\.\d+)\+{re.escape(LOCAL_VERSION)}-.*-"
         rf"(?P<platform>[^-]+)\.whl", wheel_name,
     )
-    if match is None:
+    if match is None or match.group(1) not in SUPPORTED_KITCHEN_IMPLEMENTATIONS:
         return None
     tag = match.group("platform")
     if PLATFORM == "windows-x86_64":

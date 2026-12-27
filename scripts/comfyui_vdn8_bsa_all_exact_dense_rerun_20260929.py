@@ -1,4 +1,9 @@
-"""Rerun 4x3 VDN8 dense references with BSA all-key-block sinks on GPU 2 and 3."""
+"""Historical 4x3 VDN8 dense-reference experiment on GPU 2 and 3.
+
+Requires the original experiment environment with MiniMaxH3BSAAllExactScheduled,
+which is no longer shipped by Spark-H3. Keep the original graph for reproduction;
+substituting a kitchen dense backend would change the benchmark's computation.
+"""
 from __future__ import annotations
 
 import argparse

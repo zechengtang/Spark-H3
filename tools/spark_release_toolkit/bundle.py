@@ -48,6 +48,7 @@ def bundle(output: Path, audit_report: Path) -> dict:
     if identity["architecture"] != ARCH or identity["cuda_tag"] != CUDA_TAG or identity["platform"] != PLATFORM:
         raise RuntimeError(f"plugin identity does not match release kit: {identity}")
     identity["kernel_wheels"] = [wheel.name for wheel in wheels]
+    identity["kernel_wheel_sha256"] = actual
     (plugin / "spark_h3_build.json").write_text(
         json.dumps(identity, indent=2, sort_keys=True) + "\n", encoding="utf-8"
     )

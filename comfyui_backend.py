@@ -14,6 +14,7 @@ from dataclasses import dataclass
 
 import torch
 
+
 BLOCK_SIZE = 64
 _PROFILE_REBLOCK = os.environ.get("SPARK_PROFILE_REBLOCK") == "1"
 
@@ -27,6 +28,22 @@ class ComfyPackedLayout:
     sequence_length: int
     video_positions: torch.Tensor
     video_start: int | None = None
+    role_sizes: tuple[int, int] | None = None
+    role_grids: tuple[tuple[int, int, int], tuple[int, int, int]] | None = None
+
+    def __post_init__(self):
+        if self.role_sizes is not None:
+            if (len(self.role_sizes) != 2 or min(self.role_sizes) <= 0
+                    or sum(self.role_sizes) != self.video_tokens
+                    or self.role_grids is None or len(self.role_grids) != 2
+                    or any(math.prod(g) != n for g, n in zip(self.role_grids, self.role_sizes))):
+                raise ValueError("sep-video requires two nonempty role grids covering the video prefix")
+
+    @property
+    def sparse_blocks(self):
+        if self.role_sizes is None:
+            return self.video_tokens // BLOCK_SIZE
+        return sum(n // BLOCK_SIZE for n in self.role_sizes)
 
 
 @dataclass(frozen=True)
@@ -103,12 +120,13 @@ class ComfySparkController:
         self.rope_sol_key_clustering_static = {}
         self.landmark_reblock_hierarchy = None
         self.last_reblock = None
+        self.role_controllers = {}
         self.reblock_profile = []
         self.output_in_original_layout = False
 
 
 def _topk_ratio(controller: ComfySparkController, layout: ComfyPackedLayout) -> float:
-    candidate_blocks = layout.video_tokens // BLOCK_SIZE
+    candidate_blocks = layout.sparse_blocks
     if controller.config.topk_mode == "topk_blocks":
         return (
             min(controller.config.topk_blocks, candidate_blocks) / candidate_blocks
@@ -156,70 +174,6 @@ def reblock_profile_summary(controller: ComfySparkController, *, clear: bool = T
     }
 
 
-def _cached_comfy_reblock_permutations(controller, layer):
-    """Return a reusable layout before requesting Q/K from the chunk producer."""
-    if not controller.reblock_enabled:
-        return None
-    reuse = int(controller.reblock_reuse_layers)
-    start = int(controller.reblock_reuse_start_layer)
-    if reuse <= 1 or layer < start:
-        return None
-    group = (layer - start) // reuse
-    group_start = start + group * reuse
-    cached = controller.last_reblock
-    if layer == group_start or cached is None or cached[0] != (controller.evaluation_index, group):
-        return None
-    query_permutation, query_inverse, key_permutation, hierarchy = cached[1]
-    controller.landmark_reblock_hierarchy = hierarchy
-    controller.counts["reblock_reuse_calls"] += 1
-    return query_permutation, query_inverse, key_permutation
-
-
-def _comfy_reblock_permutations(
-    controller, q, k, layout, layer, *, query_sample_indices=None,
-    consume_key=False,
-):
-    """Share the exact ComfyUI planning/cache policy between Spark entries."""
-    if not controller.reblock_enabled:
-        query_permutation = query_inverse = key_permutation = None
-    else:
-        try:
-            from .comfyui_reblock_plan import build_comfy_reblock_permutations
-        except ImportError:  # standalone source-tree tests
-            from comfyui_reblock_plan import build_comfy_reblock_permutations
-
-        reuse = int(controller.reblock_reuse_layers)
-        start = int(controller.reblock_reuse_start_layer)
-        group = (layer - start) // reuse if reuse > 1 and layer >= start else None
-        key = (controller.evaluation_index, group)
-        cached_layout = _cached_comfy_reblock_permutations(controller, layer)
-        if cached_layout is not None:
-            query_permutation, query_inverse, key_permutation = cached_layout
-        else:
-            sample = _profile_begin(controller, "reblock_permutation_build_total")
-            sample_options = (
-                {"query_sample_indices": query_sample_indices}
-                if query_sample_indices is not None else {}
-            )
-            if consume_key:
-                sample_options["consume_key"] = True
-            query_permutation, query_inverse, key_permutation, _ = (
-                build_comfy_reblock_permutations(controller, q, k, layout, **sample_options)
-            )
-            _profile_end(controller, sample)
-            if group is not None:
-                controller.last_reblock = (
-                    key,
-                    (
-                        query_permutation,
-                        query_inverse,
-                        key_permutation,
-                        controller.landmark_reblock_hierarchy,
-                    ),
-                )
-    return query_permutation, query_inverse, key_permutation
-
-
 @torch.no_grad()
 def comfy_kitchen_spark_attention(
     controller: ComfySparkController,
@@ -237,9 +191,41 @@ def comfy_kitchen_spark_attention(
         raise RuntimeError("ComfyUI Spark requires matching Q/K/V shapes")
     if not q.is_contiguous() or not k.is_contiguous() or not v.is_contiguous():
         raise RuntimeError("ComfyUI Spark requires contiguous Q/K/V")
-    query_permutation, query_inverse, key_permutation = _comfy_reblock_permutations(
-        controller, q, k, layout, layer,
-    )
+
+    if not controller.reblock_enabled and layout.role_sizes is None:
+        query_permutation = query_inverse = key_permutation = None
+    else:
+        try:
+            from .comfyui_reblock_plan import build_comfy_reblock_permutations
+        except ImportError:  # standalone source-tree tests
+            from comfyui_reblock_plan import build_comfy_reblock_permutations
+
+        reuse = int(controller.reblock_reuse_layers)
+        start = int(controller.reblock_reuse_start_layer)
+        group = (layer - start) // reuse if reuse > 1 and layer >= start else None
+        key = (controller.evaluation_index, group, layout.video_tokens, layout.role_sizes)
+        group_start = start + group * reuse if group is not None else layer
+        cached = controller.last_reblock
+        if group is not None and layer != group_start and cached is not None and cached[0] == key:
+            query_permutation, query_inverse, key_permutation, hierarchy = cached[1]
+            controller.landmark_reblock_hierarchy = hierarchy
+            controller.counts["reblock_reuse_calls"] += 1
+        else:
+            sample = _profile_begin(controller, "reblock_permutation_build_total")
+            query_permutation, query_inverse, key_permutation, _ = (
+                build_comfy_reblock_permutations(controller, q, k, layout)
+            )
+            _profile_end(controller, sample)
+            if group is not None:
+                controller.last_reblock = (
+                    key,
+                    (
+                        query_permutation,
+                        query_inverse,
+                        key_permutation,
+                        controller.landmark_reblock_hierarchy,
+                    ),
+                )
 
     try:
         from spark_h3_kitchen.backends.cuda import spark_attn
@@ -247,12 +233,25 @@ def comfy_kitchen_spark_attention(
         raise RuntimeError("ComfyUI Spark requires the spark-h3-kitchen extension") from error
 
     blocks = math.ceil(q.shape[1] / BLOCK_SIZE)
-    sink_first = layout.video_tokens // BLOCK_SIZE
+    sink_first = layout.sparse_blocks
     # The video tail and all conditioning rows are exact query blocks inside
     # the same Spark kernel. No redundant external dense-SDPA overwrite.
     sample = _profile_begin(controller, "sparse_attention")
     topk_ratio = _topk_ratio(controller, layout)
     direct_output = controller.direct_output and layout.video_start is not None
+    sep_kwargs = {}
+    if layout.role_sizes is not None:
+        import inspect
+        if "query_anchors" not in inspect.signature(spark_attn).parameters:
+            raise RuntimeError("sep-video requires rebuilding spark-h3-kitchen with dual-anchor support")
+        reference, target = layout.role_sizes
+        # Means include each role's true tail tokens and exclude conditioning.
+        anchors = torch.stack((
+            q[:, :reference].mean(dim=1, dtype=torch.float32),
+            q[:, reference:reference + target].mean(dim=1, dtype=torch.float32),
+        )).to(dtype=(torch.bfloat16 if controller.config.global_anchor_dtype == "bfloat16"
+                     else torch.float32)).contiguous()
+        sep_kwargs = dict(query_anchors=anchors, reference_blocks=reference // BLOCK_SIZE)
     output = spark_attn(
         q,
         k,
@@ -271,12 +270,15 @@ def comfy_kitchen_spark_attention(
         query_permutation=query_permutation,
         key_permutation=key_permutation,
         query_inverse=query_inverse,
-        force_local_blocks=controller.config.force_local_blocks,
+        force_local_blocks=(not controller.reblock_enabled
+                            if layout.role_sizes is not None and controller.config.force_local_blocks is None
+                            else controller.config.force_local_blocks),
         reweight=controller.reweight_enabled,
         video_start=layout.video_start if direct_output else 0,
+        **sep_kwargs,
     )
     _profile_end(controller, sample)
-    controller.backend = "comfy-kitchen-spark-global"
+    controller.backend = ("comfy-kitchen-spark-sep" if layout.role_sizes else "comfy-kitchen-spark-global")
     controller.output_in_original_layout = direct_output
     controller.counts["comfy_kitchen_calls"] += 1
     return output

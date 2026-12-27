@@ -129,6 +129,7 @@ function syncModeWidgets(node) {
         node._sparkDenseBackendHint,
         !modeIsLinked(node, "dense_backend") && widgets.get("dense_backend")?.value === "inherit",
     );
+
     if (typeof node.computeSize === "function" && typeof node.setSize === "function") {
         const [width, height] = node.computeSize();
         node.setSize([Math.max(node.size[0], width), height]);
@@ -136,8 +137,66 @@ function syncModeWidgets(node) {
     node.setDirtyCanvas?.(true, true);
 }
 
+// Current order ends with producer_chunk, sparse_scope. Before sep-video,
+// scope preceded producer_chunk; an interim version removed scope entirely.
+function migrateScopeValues(serialized) {
+    const values = serialized?.widgets_values;
+    const normalize = value => ["target-video", "target", "ref+target"].includes(value)
+        ? "joint-video" : value;
+    const scopeInput = serialized?.inputs?.findIndex(input => input.name === "sparse_scope") ?? -1;
+    const chunkInput = serialized?.inputs?.findIndex(input => input.name === "producer_chunk") ?? -1;
+    const legacySlot = Array.isArray(values) && (
+        ["target-video", "joint-video", "target", "ref+target"].includes(values[14]) ||
+        (values[14] == null && scopeInput >= 0 && (chunkInput < 0 || scopeInput < chunkInput))
+    );
+    if (legacySlot) {
+        const [scope] = values.splice(14, 1);
+        values[15] = normalize(scope ?? "joint-video");
+    } else if (Array.isArray(values) && values.length > 15) {
+        values[15] = normalize(values[15]);
+    }
+    if (serialized?.widgets_values_named?.sparse_scope !== undefined) {
+        serialized.widgets_values_named.sparse_scope = normalize(serialized.widgets_values_named.sparse_scope);
+    }
+    return legacySlot;
+}
+
+function migrateScopeGraph(graph) {
+    const removedLinks = new Set();
+    for (const node of graph.nodes ?? []) {
+        if (!SPARK_NODES.has(node.type) || node.type.includes("Sol")) continue;
+        const legacyScope = migrateScopeValues(node);
+        if (!legacyScope) continue;
+        for (let index = (node.inputs?.length ?? 0) - 1; index >= 0; index--) {
+            if (node.inputs[index].name !== "sparse_scope") continue;
+            const linkId = node.inputs[index].link;
+            if (linkId != null) removedLinks.add(linkId);
+            node.inputs.splice(index, 1);
+            for (const link of graph.links ?? []) {
+                const target = Array.isArray(link) ? link[3] : link.target_id;
+                const slot = Array.isArray(link) ? link[4] : link.target_slot;
+                if (target === node.id && slot > index) {
+                    if (Array.isArray(link)) link[4]--;
+                    else link.target_slot--;
+                }
+            }
+        }
+    }
+    if (graph.links) graph.links = graph.links.filter(link =>
+        !removedLinks.has(Array.isArray(link) ? link[0] : link.id));
+    for (const node of graph.nodes ?? []) {
+        for (const output of node.outputs ?? []) {
+            if (output.links) output.links = output.links.filter(id => !removedLinks.has(id));
+        }
+    }
+    for (const subgraph of graph.definitions?.subgraphs ?? []) migrateScopeGraph(subgraph);
+}
+
 app.registerExtension({
     name: "MiniMaxH3.SparkModeWidgets",
+    beforeConfigureGraph(graph) {
+        migrateScopeGraph(graph);
+    },
     nodeCreated(node) {
         const comfyClass = node.comfyClass ?? node.constructor?.comfyClass;
         if (!SPARK_NODES.has(comfyClass)) return;
@@ -164,6 +223,17 @@ app.registerExtension({
             const result = previousConnectionsChange?.apply(this, args);
             markCustomIfNeeded(this);
             syncModeWidgets(this);
+            return result;
+        };
+        const originalConfigure = node.configure;
+        node.configure = function (serialized) {
+            const legacyScope = !comfyClass.includes("Sol") && migrateScopeValues(serialized);
+            const result = originalConfigure?.call(this, serialized);
+            // Full graph loading removes links above; node paste may restore
+            // an obsolete input separately. Let LiteGraph clean up its links.
+            for (let i = (this.inputs?.length ?? 0) - 1; i >= 0; i--) {
+                if (legacyScope && this.inputs[i].name === "sparse_scope") this.removeInput(i);
+            }
             return result;
         };
         const previousConfigure = node.onConfigure;

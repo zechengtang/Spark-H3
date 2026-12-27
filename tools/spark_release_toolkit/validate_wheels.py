@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import importlib.metadata
+import inspect
 import json
 import re
 import shutil
@@ -17,7 +18,7 @@ from pathlib import Path
 
 from config import (
     ARCH, CAPABILITY, CUDA_TAG, ELF_ARCH, LOCAL_VERSION, PLATFORM,
-    EXTENSION_SUFFIX, wheel_implementation,
+    EXTENSION_SUFFIX, SUPPORTED_KITCHEN_IMPLEMENTATIONS, wheel_implementation,
 )
 
 
@@ -41,12 +42,14 @@ def extract_extension(wheel: Path, target: Path) -> Path:
 
 def require_native_symbols(extension) -> list[str]:
     required = (
-        "spark_attn", "spark_attn_chunked_core", "sol_attn_plan",
+        "spark_attn", "sol_attn_plan",
         "sol_producer_begin", "sol_producer_chunk",
     )
     missing = [name for name in required if not callable(getattr(extension, name, None))]
     if missing:
         raise RuntimeError(f"wheel lacks required native Spark APIs: {', '.join(missing)}")
+    if getattr(extension, "SPARK_SEP_VIDEO_ABI", 0) < 1:
+        raise RuntimeError("wheel lacks the native SPARK_SEP_VIDEO_ABI marker")
     return list(required)
 
 
@@ -64,16 +67,18 @@ def child(wheel: Path) -> None:
         from spark_h3_kitchen.backends import cuda
         from spark_h3_kitchen.backends.cuda import spark_attn
 
-        if Path(cuda._C.__file__).resolve() != extension.resolve():
-            raise RuntimeError("wheel audit imported an installed extension instead of the extracted wheel")
-        native_symbols = require_native_symbols(cuda._C)
         distributions = list(importlib.metadata.distributions(path=[str(target)]))
         versions = [dist.version for dist in distributions if dist.metadata["Name"].lower() == "spark-h3-kitchen"]
         if len(versions) != 1:
             raise RuntimeError(f"could not identify wheel version: {versions}")
         version = versions[0]
-        if "+" + LOCAL_VERSION not in version:
+        if version != f"{wheel_implementation(wheel.name)}+{LOCAL_VERSION}":
             raise RuntimeError(f"wrong backend identity: {version}")
+        if Path(cuda._C.__file__).resolve() != extension.resolve():
+            raise RuntimeError("wheel audit imported a different CUDA extension")
+        native_symbols = require_native_symbols(cuda._C)
+        if not {"query_anchors", "reference_blocks"} <= inspect.signature(spark_attn).parameters.keys():
+            raise RuntimeError("Spark attention lacks query_anchors support")
         if torch.version.cuda != "13.0" or torch.cuda.get_device_capability() != CAPABILITY:
             raise RuntimeError(
                 f"expected CUDA 13.0 / {ARCH}, found {torch.version.cuda} / {torch.cuda.get_device_capability()}"
@@ -96,11 +101,16 @@ def child(wheel: Path) -> None:
         v = torch.randn_like(q)
         first = spark_attn(q, k, v, video_tokens=256, topk_ratio=0.5)
         second = spark_attn(q, k, v, video_tokens=256, topk_ratio=0.5)
+        anchors = torch.stack([part.float().mean(dim=1) for part in q.chunk(2, dim=1)])
+        separated = spark_attn(q, k, v, video_tokens=256, topk_ratio=0.5,
+                               query_anchors=anchors, reference_blocks=2)
         torch.cuda.synchronize()
         if first.shape != q.shape or first.dtype != torch.bfloat16:
             raise RuntimeError(f"unexpected output: {first.shape} {first.dtype}")
         if not bool(torch.isfinite(first).all()) or not torch.equal(first, second):
             raise RuntimeError("native output is non-finite or non-deterministic")
+        if separated.shape != q.shape or separated.dtype != q.dtype or not torch.isfinite(separated).all():
+            raise RuntimeError("invalid Spark query_anchors output")
         print(json.dumps({
             "version": version,
             "module": kitchen.__file__,
@@ -109,8 +119,9 @@ def child(wheel: Path) -> None:
             "dtype": str(first.dtype),
             "finite": True,
             "repeat_bitwise": True,
-            "native_symbols": native_symbols,
             "kitchen_int8_attention": True,
+            "query_anchors": True,
+            "native_symbols": native_symbols,
         }))
     finally:
         shutil.rmtree(directory, ignore_errors=True)
@@ -127,7 +138,7 @@ def main() -> None:
         return
 
     wheels = sorted(args.wheelhouse.resolve().glob("spark_h3_kitchen-*.whl"))
-    expected_implementations = {"0.2.37", "0.2.39"}
+    expected_implementations = set(SUPPORTED_KITCHEN_IMPLEMENTATIONS)
     if not 1 <= len(wheels) <= len(expected_implementations):
         raise RuntimeError(
             f"expected one or two wheels for {sorted(expected_implementations)} "

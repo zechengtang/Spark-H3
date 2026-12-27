@@ -1,15 +1,17 @@
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import io
 import json
 import math
 import os
-import runpy
 import shutil
 import subprocess
 import sys
 import zipfile
+from contextlib import nullcontext
+from itertools import pairwise
 from pathlib import Path
 from types import ModuleType
 
@@ -19,7 +21,38 @@ import tomllib
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def _load(name: str, path: Path):
+@pytest.fixture(autouse=True)
+def isolate_package_commands(monkeypatch):
+    """Do not let unit tests invoke a package manager in the pytest environment."""
+    for variable in (
+        "SPARK_H3_KERNEL_WHEEL",
+        "SPARK_H3_KERNEL_RELEASE_API",
+        "SPARK_COMFY_KITCHEN_SOURCE",
+        "SPARK_COMFY_KITCHEN_SUBMODULE_ROOT",
+    ):
+        monkeypatch.delenv(variable, raising=False)
+    run = subprocess.run
+
+    def guarded_run(args, *positional, **kwargs):
+        if isinstance(args, (list, tuple)) and args:
+            program = Path(args[0]).stem.lower()
+            managers = {"uv", "pip", "pip3"}
+            invokes_module = any(
+                flag == "-m" and module in managers for flag, module in pairwise(args)
+            )
+            # Only the offline integration test creates temporary virtual environments.
+            offline_venv = (
+                program == "uv" and args[1:2] == ["venv"]
+                and (kwargs.get("env") or {}).get("UV_OFFLINE") == "1"
+            )
+            if invokes_module or (program in managers and not offline_venv):
+                pytest.fail(f"unexpected package manager invocation: {args!r}")
+        return run(args, *positional, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", guarded_run)
+
+
+def _load(name: str, path: Path, *, mock_host=True):
     spec = importlib.util.spec_from_file_location(name, path)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
@@ -29,6 +62,12 @@ def _load(name: str, path: Path):
         spec.loader.exec_module(module)
     finally:
         sys.path[:] = original_path
+    if path.name == "install.py":
+        # Tests supply their own host metadata and never back up a real installation.
+        if mock_host:
+            module._installed_kitchen_version = lambda: None
+        module.protect_kitchen = lambda _name: nullcontext()
+        module.install_command = lambda *_args, **_kwargs: pytest.fail("unexpected real installation")
     return module
 
 
@@ -36,7 +75,7 @@ def _load(name: str, path: Path):
 def test_sparse_scope_workflow_loading():
     result = subprocess.run(
         ["node", "--test", str(ROOT / "tests/comfyui_sparse_scope.cjs")],
-        capture_output=True, text=True,
+        capture_output=True, text=True, check=False,
     )
     assert result.returncode == 0, result.stdout + result.stderr
 
@@ -57,31 +96,6 @@ def test_source_workflows_match_current_release():
         assert values == spark["widgets_values_named"], path
 
 
-@pytest.mark.parametrize("isolated", [True, False])
-def test_split_producer_uses_prepared_kitchen_headers(tmp_path, monkeypatch, isolated):
-    script = ROOT / "scripts/build_spark_split.py"
-    modules = ["comfy_kitchen", "spark_h3_kitchen"] if isolated else ["comfy_kitchen"]
-    for module in modules:
-        headers = tmp_path / module / "backends/cuda/sage_attention"
-        headers.mkdir(parents=True)
-        for name in ("sol_layout.cuh", "mma.cuh"):
-            (headers / name).touch()
-    output = tmp_path / "libproducer.so"
-
-    def compile_producer(command, *, check):
-        assert check and command[0] == "nvcc"
-        include = Path(command[command.index("-I") + 1])
-        assert include == tmp_path / modules[-1] / "backends/cuda/sage_attention"
-        output.touch()
-
-    monkeypatch.setattr(subprocess, "run", compile_producer)
-    monkeypatch.setattr(sys, "argv", [
-        str(script), "--kitchen", str(tmp_path), "--output", str(output),
-    ])
-    runpy.run_path(str(script), run_name="__main__")
-    assert output.with_suffix(".build.json").is_file()
-
-
 def test_standalone_package_is_small_complete_and_importable(tmp_path):
     builder = _load("build_comfyui_package", ROOT / "tools/build_comfyui_package.py")
     package = builder.assemble(
@@ -92,15 +106,10 @@ def test_standalone_package_is_small_complete_and_importable(tmp_path):
     )
     assert (package / "__init__.py").is_file()
     assert (package / "comfyui_backend.py").is_file()
-    assert (package / "comfyui_spark_split.py").is_file()
-    assert (package / "h3_sparse_attention/landmark_lazy_k.py").is_file()
-    assert (package / "scripts/build_spark_split.py").is_file()
-    assert (package / "native/spark_split/producer.cu").is_file()
-    assert (package / "docs/spark_chunked.md").is_file()
     readme = (package / "README.md").read_text(encoding="utf-8")
-    for target in ("INSTALL.zh-CN.md", "docs/spark_chunked.md"):
-        assert f"]({target})" in readme
-        assert (package / target).is_file()
+    assert "](INSTALL.zh-CN.md)" in readme
+    assert (package / "INSTALL.zh-CN.md").is_file()
+    assert (package / "kitchen_upgrade.py").is_file()
     assert (package / "package_manager.py").is_file()
     assert "packaging>=24" in (package / "requirements.txt").read_text()
     mode_widgets = package / "web/spark_mode_widgets.js"
@@ -111,6 +120,7 @@ def test_standalone_package_is_small_complete_and_importable(tmp_path):
     assert 'mode.value = "custom"' in mode_widget_source
     assert '"双采高分辨率二阶段：建议使用 mode=speed → 一键切换"' in mode_widget_source
     assert '"Dense warmup 加速：可使用 dense_backend=kitchen → 一键切换"' in mode_widget_source
+    assert "installRef2VAHint" not in mode_widget_source
     assert "_sparkRef2VAHint" not in mode_widget_source
     assert "{ serialize: false }" in mode_widget_source
     node_source = (package / "comfyui_nodes.py").read_text(encoding="utf-8")
@@ -124,12 +134,25 @@ def test_standalone_package_is_small_complete_and_importable(tmp_path):
     assert not list(package.rglob("spark_reweight_sm*.py"))
     assert not (package / "sol_attn").exists()
     assert (package / "patches/comfy-kitchen-spark-v0.2.36.patch").is_file()
-    assert (package / "patches/comfy-kitchen-spark-v0.2.39.patch").is_file()
-    for patch in (package / "patches").glob("comfy-kitchen-spark-*.patch"):
-        source = patch.read_text()
-        assert '+    m.def("spark_attn_chunked_core", &spark_attn_chunked_core_py,' in source
-        assert '+    sage_attention/spark_carrier_reblock.cu' in source
-        assert '+extern "C" void launch_spark_reweight_carriers(' in source
+    assert (package / "patches/comfy-kitchen-spark-v0.2.45.patch").is_file()
+    assert not (package / "patches/comfy-kitchen-spark-v0.2.39.patch").exists()
+    for patch in (package / "patches").glob("*.patch"):
+        source = patch.read_text(encoding="utf-8")
+        assert "query_anchors:" in source and 'm.attr("SPARK_SEP_VIDEO_ABI")' in source
+    # Check the assembled files too. Retired paths used to be shipped through
+    # both Python and the native patches, even if hidden from the node schema.
+    retired = (
+        "drop_k", "keep_k", "chunk_path", "spark_split", "spark_attn_chunked",
+        "spark_carrier_reblock", "MiniMaxH3BSAAllExactScheduled", "H3_SPARK_MEMORY_TRACE",
+    )
+    for path in package.rglob("*"):
+        if not path.is_file():
+            continue
+        assert "spark_split" not in path.name.lower()
+        if path.suffix in {".py", ".js", ".json", ".patch"}:
+            text = path.read_text(encoding="utf-8").lower()
+            for token in retired:
+                assert token.lower() not in text, (path, token)
     assert not list(package.rglob("__pycache__"))
     assert (package / "assets/adaln_curve_projection.safetensors").is_file()
     assert json.loads((package / "spark_h3_build.json").read_text()) == {
@@ -350,8 +373,6 @@ assert spark_inputs['optional']['producer_chunk'][1]['default'] == 16384
 assert spark_inputs['optional']['producer_chunk'][1]['step'] == 64
 sol_inputs = module.NODE_CLASS_MAPPINGS['MiniMaxH3SolAttentionSM120'].INPUT_TYPES()
 assert 'producer_chunk' not in sol_inputs['optional']
-assert sol_inputs['optional']['chunk_path'][0] == ['none', 'chunked']
-assert sol_inputs['optional']['chunk_path'][1]['default'] == 'chunked'
 for workflow_path in (root / 'workflows').glob('*.json'):
     workflow = __import__('json').loads(workflow_path.read_text(encoding='utf-8'))
     spark_nodes = [
@@ -372,11 +393,11 @@ def test_standalone_zip_has_one_installable_root(tmp_path):
     builder = _load("build_comfyui_package_zip", ROOT / "tools/build_comfyui_package.py")
     wheels = tuple(
         tmp_path
-        / f"spark_h3_kitchen-{implementation}+spark.h3.sm120.cu130.1-cp312-abi3-linux_x86_64.whl"
-        for implementation in ("0.2.37", "0.2.39")
+        / f"spark_h3_kitchen-{implementation}+spark.h3.sm120.cu130.2-cp312-abi3-linux_x86_64.whl"
+        for implementation in ("0.2.37", "0.2.45")
     )
     for wheel in wheels:
-        wheel.touch()
+        wheel.write_bytes(wheel.name.encode())
     package = builder.assemble(
         tmp_path,
         version="0.1.0",
@@ -401,6 +422,10 @@ def test_standalone_zip_has_one_installable_root(tmp_path):
     assert {
         "ComfyUI-Spark-H3/wheelhouse/" + wheel.name for wheel in wheels
     }.issubset(names)
+    identity = json.loads((package / "spark_h3_build.json").read_text())
+    assert identity["kernel_wheel_sha256"] == {
+        wheel.name: hashlib.sha256(wheel.read_bytes()).hexdigest() for wheel in wheels
+    }
 
 
 @pytest.mark.parametrize("distribution", ["--registry", "--platform=linux-x86_64"])
@@ -480,6 +505,7 @@ def test_registry_package_routes_kitchen_wheels_to_releases(tmp_path):
         names = bundle.namelist()
     assert "pyproject.toml" in names
     assert "package_manager.py" in names
+    assert "kitchen_upgrade.py" in names
     assert not any(name.startswith("ComfyUI-Spark-H3/") for name in names)
     for script in ("install.py", "kernel_builder.py"):
         subprocess.run(
@@ -531,6 +557,7 @@ def test_packaged_scripts_run_outside_package(tmp_path, distribution, isolated, 
         cwd=tmp_path,
         capture_output=True,
         text=True,
+        check=False,
         timeout=30,
     )
     assert result.returncode == 0, result.stdout + result.stderr
@@ -542,8 +569,8 @@ def test_installer_routes_release_archive_to_matching_kitchen_wheel(tmp_path, mo
     from packaging.tags import sys_tags
 
     wheel_tag = next(sys_tags())
-    matching = f"spark_h3_kitchen-0.2.39+spark.h3.sm120.cu130.1-{wheel_tag}.whl"
-    other = f"spark_h3_kitchen-0.2.37+spark.h3.sm120.cu130.1-{wheel_tag}.whl"
+    matching = f"spark_h3_kitchen-0.2.45+spark.h3.sm120.cu130.2-{wheel_tag}.whl"
+    other = f"spark_h3_kitchen-0.2.37+spark.h3.sm120.cu130.2-{wheel_tag}.whl"
     archive_path = tmp_path / "ComfyUI-Spark-H3-0.2.0-linux-x86_64-sm120-cu130.zip"
     with zipfile.ZipFile(archive_path, "w") as archive:
         archive.writestr(f"ComfyUI-Spark-H3/wheelhouse/{matching}", b"matching-wheel")
@@ -552,13 +579,20 @@ def test_installer_routes_release_archive_to_matching_kitchen_wheel(tmp_path, mo
     release = {"assets": [{"name": archive_path.name, "browser_download_url": archive_path.as_uri()}]}
     monkeypatch.setattr(installer.urllib.request, "urlopen", lambda *_args, **_kwargs: io.BytesIO(json.dumps(release).encode()))
     monkeypatch.setattr(installer, "_runtime_platform_tag", lambda: "linux-x86_64")
-    url = installer._matching_release_wheel("https://example.invalid/release", "0.2.39", "sm120", "cu130")
+    url = installer._matching_release_wheel("https://example.invalid/release", "0.2.45", "sm120", "cu130")
     assert url == archive_path.as_uri()
     installed = []
     monkeypatch.setattr(installer.urllib.request, "urlopen", lambda *_args, **_kwargs: archive_path.open("rb"))
     monkeypatch.setattr(installer, "_install", lambda path, **_kwargs: installed.append((Path(path).name, Path(path).read_bytes())))
-    installer._install_release_asset(url, "0.2.39", "sm120", "cu130")
+    assert installer._install_release_asset(url, "0.2.45", "sm120", "cu130", "0.2.37") == "0.2.45"
     assert installed == [(matching, b"matching-wheel")]
+    with zipfile.ZipFile(archive_path, "w") as archive:
+        archive.writestr(f"wheelhouse/{other}", b"other-wheel")
+        archive.writestr(f"wheelhouse/{matching.replace('cu130.2', 'cu130.1')}", b"obsolete")
+    assert installer._install_release_asset(url, "0.2.45", "sm120", "cu130") is None
+    assert installed == [(matching, b"matching-wheel")]
+    assert installer._install_release_asset(url, "0.2.45", "sm120", "cu130", "0.2.37") == "0.2.37"
+    assert installed[-1] == (other, b"other-wheel")
 
 
 @pytest.mark.parametrize("pinned_tag", [None, "comfyui-v0.2.0"])
@@ -583,13 +617,13 @@ def test_installer_uses_matching_or_explicit_backend_release(
     monkeypatch.setattr(installer, "_validate_backend", lambda *_args: None)
     calls = []
     monkeypatch.setattr(installer, "_matching_release_wheel", lambda *args: calls.append(args) or "https://example.invalid/release.zip")
-    monkeypatch.setattr(installer, "_install_release_asset", lambda *args: calls.append(args))
+    monkeypatch.setattr(installer, "_install_release_asset", lambda *args: calls.append(args) or args[1])
     assert installer.main(
         ["--skip-dependencies", "--kitchen-base", "0.2.39"]
     ) == 0
     assert calls == [
         (installer.RELEASE_API_PREFIX + (pinned_tag or "comfyui-v0.2.1"), "0.2.37", "sm120", "cu130"),
-        ("https://example.invalid/release.zip", "0.2.37", "sm120", "cu130"),
+        ("https://example.invalid/release.zip", "0.2.37", "sm120", "cu130", None),
     ]
     assert "--kitchen-base is deprecated and ignored" in capsys.readouterr().err
 
@@ -605,13 +639,23 @@ def test_release_package_accepts_only_cu130_or_newer():
     builder.validate_cuda_tag("cu131")
 
 
+@pytest.mark.parametrize("implementation, revision", [
+    ("0.2.37", 1), ("0.2.45", 1), ("0.2.39", 2), ("0.2.45rc1", 2),
+])
+def test_release_package_rejects_stale_or_unsupported_implementations(implementation, revision):
+    builder = _load("spark_package_unsupported", ROOT / "tools/build_comfyui_package.py")
+    wheel = Path(f"spark_h3_kitchen-{implementation}+spark.h3.sm120.cu130.{revision}-cp312-abi3-linux_x86_64.whl")
+    with pytest.raises(ValueError, match="expected implementation"):
+        builder._validate_kernel_wheel(wheel, architecture="sm120", cuda_tag="cu130", platform_tag="linux-x86_64")
+
+
 def test_release_package_rejects_wrong_cuda_or_architecture_wheel(tmp_path):
     builder = _load(
         "build_comfyui_package_wheel_identity", ROOT / "tools/build_comfyui_package.py"
     )
     cu131 = (
         tmp_path
-        / "spark_h3_kitchen-0.2.37+spark.h3.sm120.cu131.1-cp312-abi3-linux_x86_64.whl"
+        / "spark_h3_kitchen-0.2.37+spark.h3.sm120.cu131.2-cp312-abi3-linux_x86_64.whl"
     )
     cu131.touch()
     with pytest.raises(ValueError, match="does not match sm120/cu130"):
@@ -627,7 +671,7 @@ def test_release_package_rejects_wrong_cuda_or_architecture_wheel(tmp_path):
 
     redundant_040 = (
         tmp_path
-        / "spark_h3_kitchen-0.2.40+spark.h3.sm120.cu130.1-cp312-abi3-linux_x86_64.whl"
+        / "spark_h3_kitchen-0.2.40+spark.h3.sm120.cu130.2-cp312-abi3-linux_x86_64.whl"
     )
     redundant_040.touch()
     with pytest.raises(ValueError, match="expected implementation"):
@@ -661,7 +705,7 @@ def test_release_package_rejects_wrong_cuda_or_architecture_wheel(tmp_path):
 
     sm89 = (
         tmp_path
-        / "spark_h3_kitchen-0.2.37+spark.h3.sm89.cu130.1-cp312-abi3-linux_x86_64.whl"
+        / "spark_h3_kitchen-0.2.37+spark.h3.sm89.cu130.2-cp312-abi3-linux_x86_64.whl"
     )
     sm89.touch()
     with pytest.raises(ValueError, match="does not match sm120/cu130"):
@@ -683,7 +727,7 @@ def test_release_package_isolates_linux_and_windows_wheels(tmp_path):
     )
     windows_wheel = (
         tmp_path
-        / "spark_h3_kitchen-0.2.37+spark.h3.sm120.cu130.1-cp312-abi3-win_amd64.whl"
+        / "spark_h3_kitchen-0.2.37+spark.h3.sm120.cu130.2-cp312-abi3-win_amd64.whl"
     )
     windows_wheel.touch()
     with pytest.raises(ValueError, match="does not match platform linux-x86_64"):
@@ -924,9 +968,14 @@ for workflow_path in (root / 'workflows').glob('*.json'):
 def test_kernel_builder_applies_distinct_local_versions(tmp_path):
     kernel_builder = _load("spark_kernel_builder", ROOT / "comfyui/kernel_builder.py")
     assert tuple(kernel_builder.KITCHEN_IMPLEMENTATION_TARGETS) == (
-        "0.2.37", "0.2.39"
+        "0.2.37", "0.2.45"
     )
-    for implementation in ("0.2.37", "0.2.39"):
+    assert kernel_builder.SPARK_LOCAL_VERSION == "spark.h3.sm120.cu130.2"
+    target = kernel_builder.KITCHEN_IMPLEMENTATION_TARGETS["0.2.45"]
+    assert target["revision"] == "ad95d1c60679cc449d42258892885935eef7d591"
+    with pytest.raises(ValueError, match="unsupported comfy-kitchen implementation"):
+        kernel_builder._spark_version("0.2.39")
+    for implementation in ("0.2.37", "0.2.45"):
         source = tmp_path / implementation
         source.mkdir()
         pyproject = source / "pyproject.toml"
@@ -934,7 +983,7 @@ def test_kernel_builder_applies_distinct_local_versions(tmp_path):
             f'[project]\nversion = "{implementation}"\n', encoding="utf-8"
         )
         kernel_builder._set_local_version(source, implementation)
-        assert f'version = "{implementation}+spark.h3.sm120.cu130.1"' in pyproject.read_text(
+        assert f'version = "{implementation}+spark.h3.sm120.cu130.2"' in pyproject.read_text(
             encoding="utf-8"
         )
         sm89 = tmp_path / f"{implementation}-sm89"
@@ -945,7 +994,7 @@ def test_kernel_builder_applies_distinct_local_versions(tmp_path):
         )
         kernel_builder._set_local_version(sm89, implementation, "sm89")
         assert (
-            f'version = "{implementation}+spark.h3.sm89.cu130.1"'
+            f'version = "{implementation}+spark.h3.sm89.cu130.2"'
             in sm89_pyproject.read_text(encoding="utf-8")
         )
 
@@ -957,7 +1006,7 @@ def test_kernel_builder_applies_distinct_local_versions(tmp_path):
         )
         kernel_builder._set_local_version(sm86, implementation, "sm86")
         assert (
-            f'version = "{implementation}+spark.h3.sm86.cu130.1"'
+            f'version = "{implementation}+spark.h3.sm86.cu130.2"'
             in sm86_pyproject.read_text(encoding="utf-8")
         )
     with pytest.raises(ValueError, match="unsupported comfy-kitchen implementation"):
@@ -977,14 +1026,24 @@ def test_kernel_builder_applies_distinct_local_versions(tmp_path):
     assert kernel_builder.architecture_for_capability((12, 0)) == "sm120"
 
 
+@pytest.mark.parametrize("implementation, submodules", [
+    ("0.2.37", ["cutlass", "flash-attention"]), ("0.2.45", ["cutlass"]),
+])
+@pytest.mark.parametrize("local", [True, False])
 def test_kernel_builder_initializes_only_required_top_level_submodules(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, implementation, submodules, local
 ):
     kernel_builder = _load(
         "spark_kernel_builder_submodules", ROOT / "comfyui/kernel_builder.py"
     )
     destination = tmp_path / "source"
     calls = []
+    if local:
+        for name in submodules:
+            (tmp_path / name).mkdir()
+        monkeypatch.setenv("SPARK_COMFY_KITCHEN_SUBMODULE_ROOT", str(tmp_path))
+    else:
+        monkeypatch.delenv("SPARK_COMFY_KITCHEN_SUBMODULE_ROOT", raising=False)
 
     def run(command, *, cwd=None, env=None):
         del env
@@ -1000,13 +1059,18 @@ def test_kernel_builder_initializes_only_required_top_level_submodules(
         tmp_path,
         destination,
         source_url="https://example.invalid/comfy-kitchen.git",
+        kitchen_implementation=implementation,
     )
 
     clone = calls[0][0]
     assert "--recursive" not in clone
-    submodule = next(command for command, _cwd in calls if command[:3] == ["git", "submodule", "update"])
+    assert clone[clone.index("--branch") + 1] == "v" + implementation
+    submodule = next(command for command, _cwd in calls if "submodule" in command)
     assert "--recursive" not in submodule
-    assert submodule[-2:] == ["third_party/cutlass", "third_party/flash-attention"]
+    assert [path for path in submodule if path.startswith("third_party/")] == [
+        f"third_party/{name}" for name in submodules
+    ]
+    assert ("protocol.file.allow=always" in submodule) == local
 
 
 def test_kernel_builder_isolates_distribution_and_torch_ops(tmp_path):
@@ -1055,7 +1119,7 @@ def test_kernel_builder_recognizes_an_existing_release_wheel(tmp_path, monkeypat
     kernel_builder = _load("spark_kernel_builder_repeat", ROOT / "comfyui/kernel_builder.py")
     expected = (
         tmp_path
-        / "spark_h3_kitchen-0.2.37+spark.h3.sm120.cu131.1-cp312-abi3-linux_x86_64.whl"
+        / "spark_h3_kitchen-0.2.37+spark.h3.sm120.cu131.2-cp312-abi3-linux_x86_64.whl"
     )
     expected.touch()
 
@@ -1103,18 +1167,22 @@ def test_installer_selects_matching_implementation_from_local_wheels(tmp_path):
     wheelhouse.mkdir()
     wheels = {
         implementation: wheelhouse
-        / f"spark_h3_kitchen-{implementation}+spark.h3.sm120.cu130.1-{tag}.whl"
+        / f"spark_h3_kitchen-{implementation}+spark.h3.sm120.cu130.2-{tag}.whl"
         for implementation in installer.SUPPORTED_KITCHEN_IMPLEMENTATIONS
     }
     for wheel in wheels.values():
         wheel.touch()
     assert installer._matching_local_wheel(tmp_path, "0.2.37") == wheels["0.2.37"]
-    official = f"comfy_kitchen-0.2.37+spark.h3.sm120.cu130.1-{tag}.whl"
+    assert installer._matching_local_wheel(tmp_path, "0.2.45") == wheels["0.2.45"]
+    for implementation, wheel in wheels.items():
+        assert not installer._wheel_matches(wheel.name.replace("cu130.2", "cu130.1"), implementation)
+    assert not installer._wheel_matches(wheels["0.2.37"].name.replace("0.2.37", "0.2.39"), "0.2.39")
+    official = f"comfy_kitchen-0.2.37+spark.h3.sm120.cu130.2-{tag}.whl"
     assert not installer._wheel_matches(official, "0.2.37")
 
     cu131 = (
         wheelhouse
-        / f"spark_h3_kitchen-0.2.37+spark.h3.sm120.cu131.1-{tag}.whl"
+        / f"spark_h3_kitchen-0.2.37+spark.h3.sm120.cu131.2-{tag}.whl"
     )
     cu131.touch()
     assert installer._matching_local_wheel(
@@ -1127,7 +1195,7 @@ def test_installer_selects_matching_implementation_from_local_wheels(tmp_path):
 
     sm89 = (
         wheelhouse
-        / f"spark_h3_kitchen-0.2.37+spark.h3.sm89.cu130.1-{tag}.whl"
+        / f"spark_h3_kitchen-0.2.37+spark.h3.sm89.cu130.2-{tag}.whl"
     )
     sm89.touch()
     assert installer._matching_local_wheel(tmp_path, "0.2.37", "sm89") == sm89
@@ -1136,15 +1204,253 @@ def test_installer_selects_matching_implementation_from_local_wheels(tmp_path):
 
     sm86 = (
         wheelhouse
-        / f"spark_h3_kitchen-0.2.37+spark.h3.sm86.cu130.1-{tag}.whl"
+        / f"spark_h3_kitchen-0.2.37+spark.h3.sm86.cu130.2-{tag}.whl"
     )
     sm86.touch()
     assert installer._matching_local_wheel(tmp_path, "0.2.37", "sm86") == sm86
     assert not installer._wheel_matches(sm86.name, "0.2.37", "sm89")
 
 
+def _upgrade_package(root, monkeypatch, *, hashed=True):
+    """Build a deterministic Linux wheelhouse, even when the test host is macOS."""
+    from packaging import tags
+
+    installer = _load("spark_upgrade_installer", ROOT / "comfyui/install.py")
+    tag = tags.Tag("cp312", "abi3", "linux_x86_64")
+    monkeypatch.setattr(tags, "sys_tags", lambda: iter([tag]))
+    monkeypatch.setattr(installer, "_node_root", lambda: root)
+    monkeypatch.setattr(installer, "_runtime_platform_tag", lambda: "linux-x86_64")
+    monkeypatch.setattr(installer, "_validate_runtime", lambda: (13, 0))
+    monkeypatch.setattr(installer, "_cuda_capability", lambda: (12, 0))
+    monkeypatch.setattr(installer, "_backend_available", lambda *_args: False)
+    monkeypatch.setattr(installer, "_matching_release_wheel", lambda *_args: pytest.fail("unexpected download"))
+    wheelhouse = root / "wheelhouse"
+    wheelhouse.mkdir()
+    current = wheelhouse / f"spark_h3_kitchen-0.2.37+spark.h3.sm120.cu130.2-{tag}.whl"
+    current.write_bytes(b"current isolated wheel")
+    legacy = [
+        wheelhouse / f"{package}-{version}+spark.h3.sm120.cu130.1-{tag}.whl"
+        for package, version in (
+            ("spark_h3_kitchen", "0.2.37"),
+            ("spark_h3_kitchen", "0.2.39"),
+            ("comfy_kitchen", "0.2.36"),
+            ("comfy_kitchen", "0.2.37"),
+            ("comfy_kitchen", "0.2.39"),
+        )
+    ]
+    legacy.append(wheelhouse / f"comfy_kitchen-0.2.37+spark.h3.1-{tag}.whl")
+    for wheel in legacy:
+        wheel.write_bytes(wheel.name.encode())
+    identity = {
+        "architecture": "sm120", "cuda_tag": "cu130", "platform": "linux-x86_64",
+        "kernel_wheels": [current.name],
+    }
+    if hashed:
+        identity["kernel_wheel_sha256"] = {current.name: hashlib.sha256(current.read_bytes()).hexdigest()}
+    (root / "spark_h3_build.json").write_text(json.dumps(identity), encoding="utf-8")
+    return installer, current, legacy
+
+
+def _check_upgrade_package(installer, root):
+    installer._validate_package_identity(
+        root, architecture="sm120", cuda_tag="cu130", platform_tag="linux-x86_64"
+    )
+
+
+@pytest.mark.parametrize("hashed", [True, False])
+def test_upgrade_keeps_but_never_installs_legacy_wheels(tmp_path, monkeypatch, hashed):
+    installer, current, legacy = _upgrade_package(tmp_path, monkeypatch, hashed=hashed)
+    _check_upgrade_package(installer, tmp_path)
+    assert installer._matching_local_wheel(tmp_path, "0.2.37") == current
+    assert installer._matching_local_wheel(tmp_path, "0.2.39") is None
+    assert installer._matching_local_wheel(tmp_path, "0.2.45") is None
+
+    calls = []
+    monkeypatch.setattr(installer, "_install", lambda path, **kwargs: calls.append((path, kwargs)))
+    monkeypatch.setattr(installer, "_validate_backend", lambda *args: calls.append(args))
+    assert installer.main(["--skip-dependencies", "--no-source-fallback"]) == 0
+    assert calls == [(str(current), {"force": True}), ("0.2.37", "sm120", "cu130")]
+    for wheel in legacy:
+        assert wheel.read_bytes() == wheel.name.encode()
+
+
+@pytest.mark.parametrize("hashed", [True, False])
+def test_upgrade_old_wheel_cannot_replace_a_missing_listed_wheel(tmp_path, monkeypatch, hashed):
+    installer, current, legacy = _upgrade_package(tmp_path, monkeypatch, hashed=hashed)
+    current.unlink()
+    with pytest.raises(RuntimeError):
+        _check_upgrade_package(installer, tmp_path)
+    assert all(wheel.is_file() for wheel in legacy)
+
+
+def test_upgrade_candidate_search_is_limited_to_the_manifest(tmp_path, monkeypatch):
+    installer, current, _ = _upgrade_package(tmp_path, monkeypatch)
+    stray = current.with_name(current.name.replace("0.2.37", "0.2.45"))
+    stray.write_bytes(b"compatible filename, absent from manifest")
+    assert installer._wheel_matches(stray.name, "0.2.45")
+    assert installer._matching_local_wheel(tmp_path, "0.2.45") is None
+
+
+def test_upgrade_standalone_node_requires_a_manifest(tmp_path, monkeypatch):
+    installer, _, _ = _upgrade_package(tmp_path, monkeypatch)
+    monkeypatch.setattr(installer, "__file__", str(tmp_path / "install.py"))
+    (tmp_path / "spark_h3_build.json").unlink()
+    with pytest.raises(RuntimeError, match="build identity is missing"):
+        _check_upgrade_package(installer, tmp_path)
+
+
+@pytest.mark.parametrize("extra", [
+    "unrelated_package-1.0-py3-none-any.whl",
+    "broken.whl",
+    "spark_h3_kitchen-0.2.45+spark.h3.sm120.cu130.2-cp312-abi3-linux_x86_64.whl",
+    "spark_h3_kitchen-0.2.40+spark.h3.sm120.cu130.1-cp312-abi3-linux_x86_64.whl",
+    "spark_h3_kitchen-0.2.37+spark.h3.sm120.cu130.9-cp312-abi3-linux_x86_64.whl",
+    "comfy_kitchen-0.2.36-cp312-abi3-linux_x86_64.whl",
+])
+def test_upgrade_rejects_unrecognized_extra_wheels(tmp_path, monkeypatch, extra):
+    installer, current, _ = _upgrade_package(tmp_path, monkeypatch)
+    unexpected = current.with_name(extra)
+    unexpected.write_bytes(b"unrecognized wheel")
+    with pytest.raises(RuntimeError):
+        _check_upgrade_package(installer, tmp_path)
+    assert unexpected.read_bytes() == b"unrecognized wheel"
+
+
+@pytest.mark.parametrize("damage", ["changed-wheel", "missing-digest", "invalid-digest"])
+def test_upgrade_rejects_damaged_listed_wheel_or_checksum(tmp_path, monkeypatch, damage):
+    installer, current, _ = _upgrade_package(tmp_path, monkeypatch)
+    if damage == "changed-wheel":
+        current.write_bytes(b"tampered")
+    else:
+        manifest = tmp_path / "spark_h3_build.json"
+        identity = json.loads(manifest.read_text())
+        identity["kernel_wheel_sha256"] = {} if damage == "missing-digest" else {current.name: "invalid"}
+        manifest.write_text(json.dumps(identity))
+    with pytest.raises(RuntimeError):
+        _check_upgrade_package(installer, tmp_path)
+
+
+@pytest.mark.parametrize("target", ["listed", "legacy", "wheelhouse"])
+def test_upgrade_rejects_symlinked_wheels_and_wheelhouse(tmp_path, monkeypatch, target):
+    installer, current, legacy = _upgrade_package(tmp_path, monkeypatch)
+    link = {"listed": current, "legacy": legacy[0], "wheelhouse": current.parent}[target]
+    destination = tmp_path / "outside"
+    link.rename(destination)
+    try:
+        link.symlink_to(destination, target_is_directory=destination.is_dir())
+    except OSError as error:
+        pytest.skip(f"cannot create symlink on this host: {error}")
+    with pytest.raises(RuntimeError):
+        _check_upgrade_package(installer, tmp_path)
+    assert link.is_symlink() and destination.exists()
+
+
+@pytest.fixture
+def offline_installer(tmp_path, monkeypatch):
+    installer, _, _ = _upgrade_package(tmp_path, monkeypatch)
+
+    def unexpected(*_args, **_kwargs):
+        pytest.fail("offline preflight must not install, download or compile anything")
+
+    def installed_version(name):
+        if name == "packaging":
+            return "24.2"
+        if name == "spark-h3-kitchen":
+            raise installer.metadata.PackageNotFoundError(name)
+        unexpected()
+
+    monkeypatch.setattr(installer.metadata, "version", installed_version)
+    monkeypatch.setattr(installer, "_install_requirements", unexpected)
+    monkeypatch.setattr(installer, "_install", unexpected)
+    monkeypatch.setattr(installer, "_install_release_asset", unexpected)
+    monkeypatch.setattr(installer.urllib.request, "urlopen", unexpected)
+    kernel_builder = ModuleType("kernel_builder")
+    kernel_builder.install_from_source = unexpected
+    monkeypatch.setitem(sys.modules, "kernel_builder", kernel_builder)
+    return installer
+
+
+def test_offline_rejects_source_build(offline_installer, capsys):
+    with pytest.raises(SystemExit) as error:
+        offline_installer.main(["--offline", "--source"])
+    assert error.value.code == 2
+    assert "--offline" in capsys.readouterr().err
+
+
+def test_offline_requires_local_wheels_and_never_falls_back(offline_installer):
+    url = "https://example.invalid/spark_h3_kitchen-0.2.37+spark.h3.sm120.cu130.2-cp312-abi3-linux_x86_64.whl"
+    with pytest.raises(RuntimeError, match="local --wheel"):
+        offline_installer.main(["--offline", "--wheel", url])
+    # Only 0.2.37 is bundled. An explicit 0.2.45 request cannot use that wheel.
+    with pytest.raises(RuntimeError, match="no compatible local"):
+        offline_installer.main(["--offline", "--kitchen-implementation", "0.2.45"])
+
+
+@pytest.mark.parametrize("issue", [
+    "not-provided", "missing-file", "wrong-package", "wrong-version", "spark-local",
+    "wrong-platform", "wrong-name-in-metadata", "wrong-version-in-metadata",
+    "missing-metadata", "duplicate-metadata", "bad-zip",
+])
+def test_offline_rejects_missing_or_mislabeled_official_wheel_before_install(
+    tmp_path, monkeypatch, offline_installer, issue
+):
+    monkeypatch.setattr(offline_installer, "_installed_kitchen_version", lambda: "0.2.36+spark.h3.sm120.cu130.1")
+    filename = {
+        "wrong-package": "spark_h3_kitchen-0.2.36-cp312-abi3-linux_x86_64.whl",
+        "wrong-version": "comfy_kitchen-0.2.39-cp312-abi3-linux_x86_64.whl",
+        "spark-local": "comfy_kitchen-0.2.36+spark.h3.sm120.cu130.1-cp312-abi3-linux_x86_64.whl",
+        "wrong-platform": "comfy_kitchen-0.2.36-cp312-abi3-win_amd64.whl",
+    }.get(issue, "comfy_kitchen-0.2.36-cp312-abi3-linux_x86_64.whl")
+    official = tmp_path / filename
+    arguments = ["--offline"]
+    if issue != "not-provided":
+        arguments.extend(["--official-kitchen-wheel", str(official)])
+    if issue == "bad-zip":
+        official.write_bytes(b"not a zip")
+    elif issue not in ("missing-file", "not-provided"):
+        name = "spark-h3-kitchen" if issue == "wrong-name-in-metadata" else "comfy-kitchen"
+        version = "0.2.36+spark.h3.sm120.cu130.1" if issue == "wrong-version-in-metadata" else "0.2.36"
+        metadata = f"Name: {name}\nVersion: {version}\n"
+        with zipfile.ZipFile(official, "w") as archive:
+            if issue != "missing-metadata":
+                archive.writestr("comfy_kitchen-0.2.36.dist-info/METADATA", metadata)
+            if issue == "duplicate-metadata":
+                archive.writestr("other-0.2.36.dist-info/METADATA", metadata)
+    with pytest.raises(RuntimeError, match="--official-kitchen-wheel|invalid official"):
+        offline_installer.main(arguments)
+
+
+def test_offline_migration_uses_local_official_wheel_and_scopes_environment(
+    tmp_path, monkeypatch, offline_installer
+):
+    official = tmp_path / "comfy_kitchen-0.2.36-cp312-abi3-linux_x86_64.whl"
+    with zipfile.ZipFile(official, "w") as archive:
+        archive.writestr("comfy_kitchen-0.2.36.dist-info/METADATA", "Name: comfy-kitchen\nVersion: 0.2.36\n")
+    monkeypatch.delenv("PIP_NO_INDEX", raising=False)
+    monkeypatch.setenv("UV_OFFLINE", "0")
+    installed = []
+
+    def install(path, *, force):
+        assert force and Path(path).is_file()
+        assert os.environ["PIP_NO_INDEX"] == os.environ["UV_OFFLINE"] == "1"
+        installed.append(Path(path))
+
+    monkeypatch.setattr(offline_installer, "_install", install)
+    monkeypatch.setattr(
+        offline_installer, "_installed_kitchen_version",
+        lambda: "0.2.36" if official in installed else "0.2.36+spark.h3.sm120.cu130.1",
+    )
+    monkeypatch.setattr(offline_installer, "_validate_backend", lambda *_args: None)
+    validated = []
+    monkeypatch.setattr(offline_installer, "_validate_official_kitchen", validated.append)
+    assert offline_installer.main(["--offline", "--official-kitchen-wheel", str(official)]) == 0
+    assert installed == [next((tmp_path / "wheelhouse").glob("*cu130.2-*.whl")), official]
+    assert validated == ["0.2.36"]
+    assert "PIP_NO_INDEX" not in os.environ and os.environ["UV_OFFLINE"] == "0"
+
+
 def test_installer_resolves_implementation_without_host_kitchen(monkeypatch):
-    installer = _load("spark_comfyui_installer_implementation", ROOT / "comfyui/install.py")
+    installer = _load("spark_comfyui_installer_implementation", ROOT / "comfyui/install.py", mock_host=False)
     monkeypatch.setattr(
         installer.metadata,
         "version",
@@ -1152,9 +1458,23 @@ def test_installer_resolves_implementation_without_host_kitchen(monkeypatch):
     )
     assert installer._resolve_kitchen_implementation() == "0.2.37"
     assert installer._resolve_kitchen_implementation("0.2.37") == "0.2.37"
-    assert installer._resolve_kitchen_implementation("0.2.39") == "0.2.39"
+    assert installer._resolve_kitchen_implementation("0.2.45") == "0.2.45"
+    with pytest.raises(RuntimeError, match="unsupported spark-h3-kitchen implementation"):
+        installer._resolve_kitchen_implementation("0.2.39")
     with pytest.raises(RuntimeError, match="unsupported spark-h3-kitchen implementation"):
         installer._resolve_kitchen_implementation("0.2.40")
+
+
+@pytest.mark.parametrize("host, expected", [
+    ("invalid", "0.2.37"), ("0.2.44", "0.2.37"), ("0.2.45rc1", "0.2.37"),
+    ("0.2.45", "0.2.45"), ("0.2.45+cu130", "0.2.45"), ("0.2.100", "0.2.45"),
+])
+def test_installer_prefers_host_unless_explicit(monkeypatch, host, expected):
+    installer = _load("spark_installer_host", ROOT / "comfyui/install.py")
+    monkeypatch.setattr(installer, "_installed_kitchen_version", lambda: host)
+    assert installer._resolve_kitchen_implementation() == expected
+    for version in ("0.2.37", "0.2.45"):
+        assert installer._resolve_kitchen_implementation(version) == version
 
 
 @pytest.mark.parametrize(
@@ -1174,10 +1494,12 @@ def test_installer_detects_legacy_replacement_wheels_by_local_identity(version, 
     assert installer._is_legacy_spark_kitchen(version) is expected
 
 
-def test_installer_restores_legacy_kitchen_before_isolated_install(monkeypatch, capsys):
+def test_installer_restores_legacy_kitchen_and_validates_official_package(monkeypatch, capsys):
     installer = _load("spark_comfyui_installer_legacy_restore", ROOT / "comfyui/install.py")
     versions = iter(("0.2.39+spark.h3.sm120.cu130.1", "0.2.39"))
     monkeypatch.setattr(installer, "_installed_kitchen_version", lambda: next(versions))
+    validated = []
+    monkeypatch.setattr(installer, "_validate_official_kitchen", validated.append)
     installs = []
     monkeypatch.setattr(
         installer,
@@ -1186,10 +1508,11 @@ def test_installer_restores_legacy_kitchen_before_isolated_install(monkeypatch, 
     )
 
     assert installer._restore_legacy_kitchen()
-    assert installs == [("comfy-kitchen==0.2.39", {"force": True})]
+    assert installs == [("comfy-kitchen===0.2.39", {"force": True})]
+    assert validated == ["0.2.39"]
     output = capsys.readouterr().out
     assert "detected legacy comfy-kitchen replacement" in output
-    assert "continuing with spark-h3-kitchen installation" in output
+    assert "restored official comfy-kitchen" in output
 
 
 def test_installer_does_not_reinstall_official_kitchen(monkeypatch):
@@ -1208,6 +1531,9 @@ def test_installer_fails_if_legacy_kitchen_restore_does_not_clean_identity(monke
     legacy = "0.2.37+spark.h3.sm89.cu130.1"
     monkeypatch.setattr(installer, "_installed_kitchen_version", lambda: legacy)
     monkeypatch.setattr(installer, "_install", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(
+        installer, "_validate_official_kitchen", lambda *_args: pytest.fail("stale identity was accepted")
+    )
     with pytest.raises(RuntimeError, match="failed to restore the official comfy-kitchen"):
         installer._restore_legacy_kitchen()
 
@@ -1311,6 +1637,10 @@ def test_installer_source_build_routes_isolated_identity(
         ROOT / "comfyui/install.py",
     )
     monkeypatch.setattr(installer, "_runtime_platform_tag", lambda: "linux-x86_64")
+    monkeypatch.setattr(installer, "_install", lambda *_args, **_kwargs: pytest.fail("unexpected install"))
+    monkeypatch.setattr(
+        installer, "_restore_legacy_kitchen", lambda *_args: pytest.fail("no legacy backend in this test")
+    )
     calls = []
     monkeypatch.setattr(
         installer,
@@ -1349,20 +1679,21 @@ def test_installer_source_build_routes_isolated_identity(
 @pytest.mark.parametrize("cuda_version", ((13, 2), (13, 3), (14, 0)))
 @pytest.mark.parametrize("explicit_wheel", (False, True))
 @pytest.mark.parametrize(
-    ("implementation", "wheel_implementation"),
-    ((None, "0.2.37"), ("0.2.39", "0.2.39")),
+    ("host", "implementation", "wheel_implementation"),
+    (("0.2.45", None, "0.2.37"), ("0.2.45", None, "0.2.45"), ("0.2.37", "0.2.45", "0.2.45")),
 )
 def test_installer_automatically_tries_cu130_wheel_on_newer_cuda(
     tmp_path, monkeypatch, cuda_version, explicit_wheel,
-    implementation, wheel_implementation
+    host, implementation, wheel_implementation
 ):
     installer = _load("spark_comfyui_installer_newer_cuda", ROOT / "comfyui/install.py")
+    monkeypatch.setattr(installer, "_installed_kitchen_version", lambda: host)
     monkeypatch.setattr(installer, "_runtime_platform_tag", lambda: "linux-x86_64")
     from packaging.tags import sys_tags
 
     wheel_tag = next(sys_tags())
     wheel = tmp_path / "wheelhouse" / (
-        f"spark_h3_kitchen-{wheel_implementation}+spark.h3.sm120.cu130.1-{wheel_tag}.whl"
+        f"spark_h3_kitchen-{wheel_implementation}+spark.h3.sm120.cu130.2-{wheel_tag}.whl"
     )
     wheel.parent.mkdir()
     wheel.touch()
@@ -1380,7 +1711,7 @@ def test_installer_automatically_tries_cu130_wheel_on_newer_cuda(
     monkeypatch.setattr(
         installer,
         "_restore_legacy_kitchen",
-        lambda: installed.append("restore-official-kitchen") or False,
+        lambda *_args: pytest.fail("clean official Kitchen must be left untouched"),
     )
     monkeypatch.setattr(installer, "_install", lambda path, **_kwargs: installed.append(path))
     monkeypatch.setattr(installer, "_validate_backend", lambda *args: installed.append(args))
@@ -1391,7 +1722,6 @@ def test_installer_automatically_tries_cu130_wheel_on_newer_cuda(
         arguments += ["--wheel", str(wheel)]
     assert installer.main(arguments) == 0
     assert installed == [
-        "restore-official-kitchen",
         str(wheel),
         (wheel_implementation, "sm120", "cu130"),
     ]
@@ -1411,17 +1741,18 @@ def test_installer_backend_probe_ignores_stale_parent_modules(tmp_path, monkeypa
     (package / "__init__.py").write_text("", encoding="utf-8")
     (package / "cuda.py").write_text(
         "class Native:\n"
+        "    SPARK_SEP_VIDEO_ABI = 1\n"
         "    def spark_attn(self):\n        return None\n"
         "_C = Native()\n"
-        "def spark_attn():\n    return None\n",
+        "def spark_attn(query_anchors=None, reference_blocks=-1):\n    return None\n",
         encoding="utf-8",
     )
-    dist_info = tmp_path / "spark_h3_kitchen-0.2.37+spark.h3.sm120.cu130.1.dist-info"
+    dist_info = tmp_path / "spark_h3_kitchen-0.2.37+spark.h3.sm120.cu130.2.dist-info"
     dist_info.mkdir()
     (dist_info / "METADATA").write_text(
         "Metadata-Version: 2.1\n"
         "Name: spark-h3-kitchen\n"
-        "Version: 0.2.37+spark.h3.sm120.cu130.1\n",
+        "Version: 0.2.37+spark.h3.sm120.cu130.2\n",
         encoding="utf-8",
     )
     existing_pythonpath = installer.os.environ.get("PYTHONPATH")
@@ -1445,6 +1776,17 @@ def test_installer_backend_probe_ignores_stale_parent_modules(tmp_path, monkeypa
 
     assert installer._backend_available("0.2.37")
     assert not installer._backend_available("0.2.36")
+    assert not installer._backend_available("0.2.45")
+    metadata = dist_info / "METADATA"
+    current = metadata.read_text()
+    metadata.write_text(current.replace("cu130.2", "cu130.1"))
+    assert not installer._backend_available("0.2.37")
+    metadata.write_text(current)
+    source = (package / "cuda.py").read_text()
+    (package / "cuda.py").write_text(source.replace("query_anchors=None, ", ""))
+    assert not installer._backend_available("0.2.37")
+    (package / "cuda.py").write_text(source.replace("SPARK_SEP_VIDEO_ABI", "OLD_ABI"))
+    assert not installer._backend_available("0.2.37")
 
 
 def test_installer_validation_does_not_reimport_cached_backend(monkeypatch, capsys):
@@ -1483,6 +1825,7 @@ def test_package_manager_selects_existing_tools(monkeypatch, tmp_path, tool):
         return command == [python, "-m", "pip"]
 
     monkeypatch.setattr(manager, "_available", available)
+    monkeypatch.setattr(manager, "_check_pip_destination", lambda _: None)
     if tool == "pip":
         prefix = [python, "-m", "pip"]
         expected_install = [*prefix, "install"]
@@ -1609,6 +1952,7 @@ def test_kernel_builder_preserves_target_and_cuda_settings(
     python = str(tmp_path / "target env" / "python")
     prefix = ["uv"] if use_uv else [python, "-m", "pip"]
     monkeypatch.setattr(manager, "_select", lambda _python: (prefix, use_uv))
+    monkeypatch.setattr(manager, "_check_pip_destination", lambda _: None)
     source = tmp_path / "source"
     monkeypatch.setattr(kernel, "prepare_source", lambda *_args, **_kwargs: source)
     calls = []
@@ -1627,7 +1971,7 @@ def test_kernel_builder_preserves_target_and_cuda_settings(
         output.mkdir()
         wheel = (
             output
-            / "spark_h3_kitchen-0.2.37+spark.h3.sm89.cu130.1-cp312-abi3-linux_x86_64.whl"
+            / "spark_h3_kitchen-0.2.37+spark.h3.sm89.cu130.2-cp312-abi3-linux_x86_64.whl"
         )
         wheel.touch()
         assert kernel.build_wheel(ROOT, output, **kwargs) == [wheel]
@@ -1741,7 +2085,7 @@ sys.path.insert(0, sys.argv[1])
 import install as installer
 installer._install_requirements(Path(sys.argv[1]))
 installer._wheel_matches = lambda name, *_args: name == Path(sys.argv[3]).name
-installer._install_release_asset(Path(sys.argv[2]).as_uri(), '0.2.39', 'sm120', 'cu130')
+installer._install_release_asset(Path(sys.argv[2]).as_uri(), '0.2.45', 'sm120', 'cu130')
 import spark_installer_fixture
 assert spark_installer_fixture.VALUE == 42
 assert Path(spark_installer_fixture.__file__).is_relative_to(sys.prefix)

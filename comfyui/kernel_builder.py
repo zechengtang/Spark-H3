@@ -31,10 +31,14 @@ KITCHEN_IMPLEMENTATION_TARGETS = {
     "0.2.37": {
         "tag": "v0.2.37",
         "revision": "be003b7c23c5b01328657955b8bc5d3f073d868e",
+        "patch": "comfy-kitchen-spark-v0.2.36.patch",
+        "submodules": ("cutlass", "flash-attention"),
     },
-    "0.2.39": {
-        "tag": "v0.2.39",
-        "revision": "e40e76d9c544b3f74c3b9ea923f7bc3d45a96372",
+    "0.2.45": {
+        "tag": "v0.2.45",
+        "revision": "ad95d1c60679cc449d42258892885935eef7d591",
+        "patch": "comfy-kitchen-spark-v0.2.45.patch",
+        "submodules": ("cutlass",),
     },
 }
 DEFAULT_KITCHEN_IMPLEMENTATION = "0.2.37"
@@ -47,7 +51,7 @@ ARCHITECTURES = {
 }
 MINIMUM_CUDA_TAG = 130
 # Retain the public constant for existing SM120 release automation.
-SPARK_LOCAL_VERSION = "spark.h3.sm120.cu130.1"
+SPARK_LOCAL_VERSION = "spark.h3.sm120.cu130.2"
 CUDA_ARCHS = ARCHITECTURES[DEFAULT_ARCHITECTURE]["cuda_archs"]
 SPARK_DISTRIBUTION = "spark-h3-kitchen"
 SPARK_IMPORT_PACKAGE = "spark_h3_kitchen"
@@ -65,11 +69,7 @@ def _patch_path(node_root: Path, kitchen_implementation: str) -> Path:
             f"unsupported comfy-kitchen implementation {kitchen_implementation!r}; "
             f"expected one of {', '.join(KITCHEN_IMPLEMENTATION_TARGETS)}"
         )
-    patch_name = (
-        "comfy-kitchen-spark-v0.2.39.patch"
-        if kitchen_implementation == "0.2.39"
-        else "comfy-kitchen-spark-v0.2.36.patch"
-    )
+    patch_name = KITCHEN_IMPLEMENTATION_TARGETS[kitchen_implementation]["patch"]
     candidates = (
         node_root / "patches" / patch_name,
         node_root / "comfyui" / "patches" / patch_name,
@@ -110,7 +110,7 @@ def _spark_local_version(
 ) -> str:
     _architecture(architecture)
     _validate_cuda_tag(cuda_tag)
-    return f"spark.h3.{architecture}.{cuda_tag}.1"
+    return f"spark.h3.{architecture}.{cuda_tag}.2"
 
 
 def architecture_for_capability(capability: tuple[int, int]) -> str:
@@ -213,7 +213,7 @@ def prepare_source(
     local_submodules = os.environ.get("SPARK_COMFY_KITCHEN_SUBMODULE_ROOT")
     submodule_command = ["git"]
     if local_submodules:
-        for name in ("cutlass", "flash-attention"):
+        for name in target["submodules"]:
             local_path = Path(local_submodules) / name
             if not local_path.is_dir():
                 raise FileNotFoundError(f"local comfy-kitchen submodule is missing: {local_path}")
@@ -225,7 +225,7 @@ def prepare_source(
     _run(
         submodule_command + [
             "submodule", "update", "--init", "--depth", "1", "--quiet",
-            "third_party/cutlass", "third_party/flash-attention",
+            *(f"third_party/{name}" for name in target["submodules"]),
         ],
         cwd=destination,
     )

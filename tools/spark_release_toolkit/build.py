@@ -10,7 +10,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from config import ARCH, CUDA_TAG, KIT, PLATFORM, wheel_implementation
+from config import ARCH, CUDA_TAG, KIT, PLATFORM, SUPPORTED_KITCHEN_IMPLEMENTATIONS, wheel_implementation
 
 
 def require_host() -> None:
@@ -64,12 +64,12 @@ def main() -> None:
     parser.add_argument("--python", type=Path, default=Path(sys.executable))
     parser.add_argument(
         "--kitchen-implementation",
-        choices=("all", "0.2.37", "0.2.39"),
+        choices=("all", *SUPPORTED_KITCHEN_IMPLEMENTATIONS),
         default="all",
     )
     args = parser.parse_args()
     implementations = (
-        ("0.2.37", "0.2.39")
+        SUPPORTED_KITCHEN_IMPLEMENTATIONS
         if args.kitchen_implementation == "all"
         else (args.kitchen_implementation,)
     )

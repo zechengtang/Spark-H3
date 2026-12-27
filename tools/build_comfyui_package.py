@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import re
 import shutil
@@ -48,14 +49,13 @@ BACKEND_LOCAL_VERSION_PREFIXES = {
     "sm89": "spark.h3.sm89",
     "sm120": "spark.h3.sm120",
 }
-KERNEL_IMPLEMENTATIONS = {"0.2.37", "0.2.39"}
+KERNEL_IMPLEMENTATIONS = {"0.2.37", "0.2.45"}
 
 ROOT_FILES = (
     "__init__.py",
     "comfyui_nodes.py",
     "comfyui_backend.py",
     "comfyui_reblock_plan.py",
-    "comfyui_spark_split.py",
     "comfyui_dmad.py",
     "LICENSE",
 )
@@ -63,7 +63,6 @@ SOURCE_DIRECTORIES = ("web",)
 REBLOCK_RUNTIME_FILES = (
     "landmark_direction.py",
     "landmark_initial_order.py",
-    "landmark_lazy_k.py",
     "landmark_projection.py",
     "landmark_tree_clustering.py",
     "landmark_tree_triton.py",
@@ -89,12 +88,8 @@ WORKFLOWS = (
     "spark_h3_lbh_official_lightx2v_4step_5p2s_i2va.json",
 )
 GENERATED_FILES = {
-    "scripts/build_spark_split.py": "scripts/build_spark_split.py",
-    "native/spark_split/producer.cu": "native/spark_split/producer.cu",
-    "docs/spark_chunked.md": "docs/spark_chunked.md",
-    "docs/chunk_impl.md": "docs/chunk_impl.md",
-    "docs/spark_split_5s768p_20261031.md": "docs/spark_split_5s768p_20261031.md",
     "comfyui/install.py": "install.py",
+    "comfyui/kitchen_upgrade.py": "kitchen_upgrade.py",
     "comfyui/kernel_builder.py": "kernel_builder.py",
     "comfyui/package_manager.py": "package_manager.py",
     "comfyui/INSTALL.zh-CN.md": "INSTALL.zh-CN.md",
@@ -107,8 +102,8 @@ GENERATED_FILES = {
     "comfyui/patches/comfy-kitchen-spark-v0.2.36.patch": (
         "patches/comfy-kitchen-spark-v0.2.36.patch"
     ),
-    "comfyui/patches/comfy-kitchen-spark-v0.2.39.patch": (
-        "patches/comfy-kitchen-spark-v0.2.39.patch"
+    "comfyui/patches/comfy-kitchen-spark-v0.2.45.patch": (
+        "patches/comfy-kitchen-spark-v0.2.45.patch"
     ),
 }
 
@@ -218,8 +213,7 @@ def assemble(
     readme = target / "README.md"
     text = readme.read_text(encoding="utf-8")
     readme.write_text(
-        text.replace("](../INSTALL.zh-CN.md)", "](INSTALL.zh-CN.md)")
-        .replace("](../../docs/spark_chunked.md)", "](docs/spark_chunked.md)"),
+        text.replace("](../INSTALL.zh-CN.md)", "](INSTALL.zh-CN.md)"),
         encoding="utf-8",
     )
     workflows = target / "workflows"
@@ -232,6 +226,7 @@ def assemble(
     if kernel_wheels:
         wheelhouse = target / "wheelhouse"
         wheelhouse.mkdir()
+        checksums = {}
         for wheel in kernel_wheels:
             if wheel.suffix != ".whl" or not wheel.is_file():
                 raise ValueError(f"kernel wheel does not exist or is not a .whl: {wheel}")
@@ -241,7 +236,10 @@ def assemble(
                 cuda_tag=cuda_tag,
                 platform_tag=platform_tag,
             )
-            shutil.copy2(wheel, wheelhouse / wheel.name)
+            if wheel.name in checksums:
+                raise ValueError(f"duplicate kernel wheel: {wheel.name}")
+            bundled = shutil.copy2(wheel, wheelhouse / wheel.name)
+            checksums[wheel.name] = hashlib.sha256(Path(bundled).read_bytes()).hexdigest()
 
     (target / PACKAGE_BUILD_IDENTITY).write_text(
         json.dumps(
@@ -251,6 +249,7 @@ def assemble(
                 "platform": platform_tag,
                 "backend_release_tag": _backend_release_tag(version, backend_release_tag),
                 "kernel_wheels": sorted(wheel.name for wheel in kernel_wheels),
+                **({"kernel_wheel_sha256": checksums} if kernel_wheels else {}),
             },
             indent=2,
             sort_keys=True,
@@ -454,10 +453,10 @@ def _validate_kernel_wheel(
         distribution, version, _, tags = parse_wheel_filename(wheel.name)
     except ValueError as error:
         raise ValueError(f"invalid kernel wheel filename: {wheel.name}") from error
-    expected_local = f"{BACKEND_LOCAL_VERSION_PREFIXES[architecture]}.{cuda_tag}.1"
+    expected_local = f"{BACKEND_LOCAL_VERSION_PREFIXES[architecture]}.{cuda_tag}.2"
     if (
         distribution != "spark-h3-kitchen"
-        or version.base_version not in KERNEL_IMPLEMENTATIONS
+        or version.public not in KERNEL_IMPLEMENTATIONS
         or version.local != expected_local
     ):
         raise ValueError(
