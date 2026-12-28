@@ -1424,122 +1424,11 @@ class MiniMaxH3SparkAttentionSM86(MiniMaxH3SparkAttentionSM120):
     )
 
 
-class SaveMiniMaxH3AVLatentCache:
-    """Save ComfyUI's two-stream MiniMax-H3 latent without decoding it."""
-
-    @classmethod
-    def INPUT_TYPES(cls):
-        return {
-            "required": {
-                "samples": ("LATENT",),
-                "cache_path": ("STRING", {"default": "/tmp/minimax_h3_av.safetensors"}),
-            }
-        }
-
-    RETURN_TYPES = ("LATENT",)
-    RETURN_NAMES = ("samples",)
-    FUNCTION = "save"
-    OUTPUT_NODE = True
-    CATEGORY = "model/latent/minimax"
-    DESCRIPTION = "Save the video and audio streams of a MiniMax-H3 latent for deferred VAE decoding."
-
-    def save(self, samples, cache_path):
-        import safetensors.torch
-
-        nested = samples.get("samples")
-        streams = nested.unbind() if getattr(nested, "is_nested", False) else None
-        if streams is None or len(streams) != 2:
-            raise TypeError("expected a MiniMax-H3 nested video+audio latent")
-        path = Path(cache_path).expanduser().resolve()
-        path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = path.with_name(f".{path.name}.tmp-{os.getpid()}")
-        safetensors.torch.save_file(
-            {
-                "video": streams[0].detach().to("cpu", copy=True).contiguous(),
-                "audio": streams[1].detach().to("cpu", copy=True).contiguous(),
-            },
-            str(temporary),
-            metadata={"format": "minimax_h3_av_latent_v1"},
-        )
-        temporary.replace(path)
-        return {"ui": {"cache_path": [str(path)]}, "result": (samples,)}
-
-
-class LoadMiniMaxH3AVLatentCache:
-    """Load a two-stream latent written by SaveMiniMaxH3AVLatentCache."""
-
-    @classmethod
-    def INPUT_TYPES(cls):
-        return {
-            "required": {
-                "cache_path": ("STRING", {"default": "/tmp/minimax_h3_av.safetensors"}),
-            }
-        }
-
-    RETURN_TYPES = ("LATENT",)
-    FUNCTION = "load"
-    CATEGORY = "model/latent/minimax"
-
-    @classmethod
-    def IS_CHANGED(cls, cache_path):
-        path = Path(cache_path).expanduser().resolve()
-        stat = path.stat()
-        return f"{stat.st_mtime_ns}:{stat.st_size}"
-
-    def load(self, cache_path):
-        import comfy.nested_tensor
-        import safetensors.torch
-
-        path = Path(cache_path).expanduser().resolve()
-        tensors = safetensors.torch.load_file(str(path), device="cpu")
-        if set(tensors) != {"video", "audio"}:
-            raise ValueError(f"invalid MiniMax-H3 AV latent cache: {path}")
-        return ({"samples": comfy.nested_tensor.NestedTensor((tensors["video"], tensors["audio"]))},)
-
-
-class SaveVideoLosslessUltrafast:
-    """Save a ComfyUI VIDEO as lossless H.264 using the ultrafast preset."""
-
-    @classmethod
-    def INPUT_TYPES(cls):
-        return {
-            "required": {
-                "video": ("VIDEO",),
-                "output_path": ("STRING", {"default": "/tmp/comfyui_lossless.mp4"}),
-            }
-        }
-
-    RETURN_TYPES = ()
-    FUNCTION = "save"
-    OUTPUT_NODE = True
-    CATEGORY = "video"
-    DESCRIPTION = "Lossless H.264/MP4 output with ultrafast CPU encoding for benchmark archives."
-
-    def save(self, video, output_path):
-        from comfy_api.latest._util import VideoCodec, VideoContainer
-
-        path = Path(output_path).expanduser().resolve()
-        path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = path.with_name(f".{path.stem}.tmp-{os.getpid()}{path.suffix}")
-        video.save_to(
-            str(temporary),
-            format=VideoContainer.MP4,
-            codec=VideoCodec.H264,
-            crf=0,
-            preset="ultrafast",
-        )
-        temporary.replace(path)
-        return {"ui": {"output_path": [str(path)]}}
-
-
 NODE_CLASS_MAPPINGS = {
     "MiniMaxH3SparkAttentionSM120": MiniMaxH3SparkAttentionSM120,
     "MiniMaxH3SparkAttentionSM89": MiniMaxH3SparkAttentionSM89,
     "MiniMaxH3SparkAttentionSM86": MiniMaxH3SparkAttentionSM86,
     "MiniMaxH3SolAttentionSM120": MiniMaxH3SolAttentionSM120,
-    "SaveMiniMaxH3AVLatentCache": SaveMiniMaxH3AVLatentCache,
-    "LoadMiniMaxH3AVLatentCache": LoadMiniMaxH3AVLatentCache,
-    "SaveVideoLosslessUltrafast": SaveVideoLosslessUltrafast,
 }
 
 NODE_DISPLAY_NAME_MAPPINGS = {
@@ -1547,9 +1436,6 @@ NODE_DISPLAY_NAME_MAPPINGS = {
     "MiniMaxH3SparkAttentionSM89": "MiniMax H3 Spark Attention (SM89)",
     "MiniMaxH3SparkAttentionSM86": "MiniMax H3 Spark Attention (SM86)",
     "MiniMaxH3SolAttentionSM120": "MiniMax H3 Sol Attention (Official Compatibility)",
-    "SaveMiniMaxH3AVLatentCache": "Save MiniMax H3 AV Latent Cache",
-    "LoadMiniMaxH3AVLatentCache": "Load MiniMax H3 AV Latent Cache",
-    "SaveVideoLosslessUltrafast": "Save Video Lossless (Ultrafast)",
 }
 
 # Keep the DMAD sampler isolated from the Spark implementation while exposing it

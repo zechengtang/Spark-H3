@@ -15,12 +15,10 @@ if str(COMFY) not in sys.path:
     sys.path.insert(0, str(COMFY))
 
 from comfyui_nodes import (
-    LoadMiniMaxH3AVLatentCache,
     MiniMaxH3SolAttentionSM120,
     MiniMaxH3SparkAttentionSM86,
     MiniMaxH3SparkAttentionSM89,
     MiniMaxH3SparkAttentionSM120,
-    SaveMiniMaxH3AVLatentCache,
     _RunState,
     _dense_attention_override,
     _dense_block_args,
@@ -106,29 +104,17 @@ def test_isolated_kitchen_dense_backend_uses_private_namespace(monkeypatch):
     assert prequantized[4].shape == (1, 1, 3, 3)
 
 
-def test_h3_av_latent_cache_roundtrip(tmp_path, monkeypatch):
-    import sys
+def test_benchmark_io_nodes_are_excluded():
+    import comfyui_nodes
 
-    class NestedTensor:
-        def __init__(self, tensors):
-            self.tensors = list(tensors)
-            self.is_nested = True
-
-        def unbind(self):
-            return self.tensors
-
-    fake_comfy = SimpleNamespace(nested_tensor=SimpleNamespace(NestedTensor=NestedTensor))
-    monkeypatch.setitem(sys.modules, "comfy", fake_comfy)
-    monkeypatch.setitem(sys.modules, "comfy.nested_tensor", fake_comfy.nested_tensor)
-    video = torch.randn(1, 24, 3, 4, 5, dtype=torch.bfloat16)
-    audio = torch.randn(1, 32, 2, 7, dtype=torch.bfloat16)
-    cache = tmp_path / "av.safetensors"
-    latent = {"samples": NestedTensor((video, audio))}
-    result = SaveMiniMaxH3AVLatentCache().save(latent, str(cache))
-    assert result["result"][0] is latent
-    loaded = LoadMiniMaxH3AVLatentCache().load(str(cache))[0]["samples"].unbind()
-    torch.testing.assert_close(loaded[0], video)
-    torch.testing.assert_close(loaded[1], audio)
+    omitted = {
+        "SaveMiniMaxH3AVLatentCache",
+        "LoadMiniMaxH3AVLatentCache",
+        "SaveVideoLosslessUltrafast",
+    }
+    assert omitted.isdisjoint(vars(comfyui_nodes))
+    assert omitted.isdisjoint(comfyui_nodes.NODE_CLASS_MAPPINGS)
+    assert omitted.isdisjoint(comfyui_nodes.NODE_DISPLAY_NAME_MAPPINGS)
 
 
 def test_comfy_layout_moves_target_video_first_and_roundtrips():

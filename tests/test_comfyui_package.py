@@ -19,6 +19,11 @@ import pytest
 import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
+RETIRED_BENCHMARK_NODES = (
+    "SaveMiniMaxH3AVLatentCache",
+    "LoadMiniMaxH3AVLatentCache",
+    "SaveVideoLosslessUltrafast",
+)
 
 
 @pytest.fixture(autouse=True)
@@ -145,6 +150,7 @@ def test_standalone_package_is_small_complete_and_importable(tmp_path):
     retired = (
         "drop_k", "keep_k", "chunk_path", "spark_split", "spark_attn_chunked",
         "spark_carrier_reblock", "MiniMaxH3BSAAllExactScheduled", "H3_SPARK_MEMORY_TRACE",
+        *RETIRED_BENCHMARK_NODES,
     )
     for path in package.rglob("*"):
         if not path.is_file():
@@ -504,6 +510,11 @@ def test_registry_package_routes_kitchen_wheels_to_releases(tmp_path):
     )
     with zipfile.ZipFile(archive) as bundle:
         names = bundle.namelist()
+        for name in names:
+            if name.endswith((".py", ".js", ".json")):
+                content = bundle.read(name)
+                for node in RETIRED_BENCHMARK_NODES:
+                    assert node.encode() not in content, (name, node)
     assert "pyproject.toml" in names
     assert "package_manager.py" in names
     assert "kitchen_upgrade.py" in names
