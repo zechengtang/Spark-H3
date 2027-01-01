@@ -1,4 +1,4 @@
-"""Bundle the validated wheels and node source into a ComfyUI release archive."""
+"""Bundle the validated wheel and node source into a ComfyUI release archive."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ import json
 import zipfile
 from pathlib import Path
 
-from config import ARCH, CUDA_TAG, KIT, PLATFORM, wheel_implementation
+from config import ARCH, CUDA_TAG, KIT, PLATFORM, release_wheel
 
 
 def sha256(path: Path) -> str:
@@ -25,29 +25,19 @@ def bundle(output: Path, audit_report: Path) -> dict:
     plugin = KIT / "ComfyUI-Spark-H3"
     verify_packaged_source()
     require_direct_triton_imports(plugin)
-    wheels = sorted((KIT / "wheelhouse").glob("spark_h3_kitchen-*.whl"))
-    if not wheels:
-        raise RuntimeError("wheelhouse is empty; build or copy a wheel first")
-    implementations = set()
-    for wheel in wheels:
-        implementation = wheel_implementation(wheel.name)
-        if implementation is None:
-            raise RuntimeError(f"unexpected wheel for {ARCH}/{CUDA_TAG}: {wheel.name}")
-        implementations.add(implementation)
-    if len(implementations) != len(wheels):
-        raise RuntimeError("duplicate spark-h3-kitchen implementation versions")
+    wheel = release_wheel(KIT / "wheelhouse")
     if not audit_report.is_file():
         raise RuntimeError(f"wheel audit is required before bundling: {audit_report}")
     audit = json.loads(audit_report.read_text(encoding="utf-8"))
     audited = {Path(entry["wheel"]).name: entry["sha256"] for entry in audit.get("wheels", [])}
-    actual = {wheel.name: sha256(wheel) for wheel in wheels}
+    actual = {wheel.name: sha256(wheel)}
     if (not audit.get("valid") or audit.get("architecture") != ARCH
             or audit.get("platform") != PLATFORM or audited != actual):
         raise RuntimeError("wheelhouse no longer matches the passing architecture-specific wheel audit")
     identity = json.loads((plugin / "spark_h3_build.json").read_text(encoding="utf-8"))
     if identity["architecture"] != ARCH or identity["cuda_tag"] != CUDA_TAG or identity["platform"] != PLATFORM:
         raise RuntimeError(f"plugin identity does not match release kit: {identity}")
-    identity["kernel_wheels"] = [wheel.name for wheel in wheels]
+    identity["kernel_wheels"] = [wheel.name]
     identity["kernel_wheel_sha256"] = actual
     (plugin / "spark_h3_build.json").write_text(
         json.dumps(identity, indent=2, sort_keys=True) + "\n", encoding="utf-8"
@@ -57,10 +47,9 @@ def bundle(output: Path, audit_report: Path) -> dict:
               "wheels": actual, "wheel_audit": str(audit_report.resolve())}
     with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
         for path in sorted(plugin.rglob("*")):
-            if path.is_file() and "__pycache__" not in path.parts:
+            if path.is_file() and "__pycache__" not in path.parts and path.suffix != ".whl":
                 archive.write(path, (Path(plugin.name) / path.relative_to(plugin)).as_posix())
-        for wheel in wheels:
-            archive.write(wheel, f"{plugin.name}/wheelhouse/{wheel.name}")
+        archive.write(wheel, f"{plugin.name}/wheelhouse/{wheel.name}")
     report["archive"] = str(output.resolve())
     report["archive_sha256"] = sha256(output)
     report_path = output.with_suffix(".json")

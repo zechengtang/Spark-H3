@@ -16,7 +16,8 @@ python tools/build_spark_release_toolkit.py --architecture sm120 --platform linu
 For Windows, use `--platform windows`. The generator can run on either
 host, but building and executing a kit requires its target platform. Each kit
 contains the custom node source, workflow, build tools, validators, and a
-`wheelhouse/` for architecture-matched spark-h3-kitchen wheels.
+`wheelhouse/` for one matching `spark-h3-kitchen` wheel. To include an existing
+wheel, pass `--wheel /path/to/wheel.whl` when generating the kit.
 
 ## Linux
 
@@ -29,9 +30,6 @@ full video validation and comparison). Run these commands in the generated kit.
 ./validate.sh --python /path/to/comfyui/bin/python --comfyui-root /path/to/ComfyUI --mode full
 /path/to/comfyui/bin/python ./bundle.py
 ```
-
-Use `--kitchen-implementation 0.2.45` on both `build.sh` and `validate.sh`
-to build and benchmark only that implementation.
 
 ## Windows
 
@@ -47,15 +45,20 @@ with CUDA 13.0 Toolkit, `cuobjdump` and Git.
 
 ## Build and validation options
 
-Both platforms build isolated `spark-h3-kitchen` implementations 0.2.37 and
-0.2.45 by default. To skip compilation, put matching wheels in `wheelhouse/`.
-Wheel audits cover all included wheels. Full validation selects 0.2.37 by
-default. Use `--kitchen-implementation` on Linux or `-KitchenImplementation`
-on Windows to select the same implementation for building and testing.
-ComfyUI keeps its official `comfy-kitchen` installation.
+Spark-H3 0.2.2 builds and validates only the isolated `spark-h3-kitchen`
+0.2.45 backend with the `.4` build suffix. ComfyUI keeps its official
+`comfy-kitchen` installation. To skip compilation, place exactly one matching
+Spark wheel in `wheelhouse/`. The implementation flag is optional. For older
+build scripts, `--kitchen-implementation all` on Linux and
+`-KitchenImplementation all` on Windows both build only 0.2.45.
 
-Use the `.2` wheel builds with the current source. The `.1` wheels in the
-v0.2.1 release predate dual-anchor support. The `full` runner accepts ComfyUI
+The wheel audit checks the dual-anchor API and switches between
+complementary `exact_mask` values at a
+50% budget. It then shifts the K permutation by one block and selects one of
+four blocks at a 25% budget. Native `diag_max` must change the mean-route
+output and match the explicit reference mask's output exactly. Builds `.3`
+and earlier lack native `diag_max`. The validation workflow still defaults
+to `q_reuse_k` and `joint-video`. The `full` runner accepts ComfyUI
 0.38.x–0.40.x and 0.42.x–0.48.x.
 Wheel-only `audit` skips the ComfyUI version check. On Windows, supply
 `-ComfyUIRoot` even in `audit` mode.
@@ -100,4 +103,4 @@ Review the video results separately before publishing. The default output is
 a local archive and a SHA-256 report under `release/`. For GitHub Release
 assets, use `--output` to include the version, full platform, architecture
 and CUDA tag from `release.json` in the filename, for example
-`release/ComfyUI-Spark-H3-0.2.1-linux-x86_64-sm120-cu130.zip`.
+`release/ComfyUI-Spark-H3-0.2.2-linux-x86_64-sm120-cu130.zip`.

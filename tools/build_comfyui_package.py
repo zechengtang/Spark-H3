@@ -13,7 +13,7 @@ from pathlib import Path
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
 PACKAGE_NAME = "ComfyUI-Spark-H3"
 PACKAGE_BUILD_IDENTITY = "spark_h3_build.json"
-DEFAULT_VERSION = "0.2.1"
+DEFAULT_VERSION = "0.2.2"
 DEFAULT_PUBLISHER_ID = "zechengtang"
 RELEASE_CUDA_TAGS = ("cu130",)
 MINIMUM_CUDA_TAG = 130
@@ -49,17 +49,18 @@ BACKEND_LOCAL_VERSION_PREFIXES = {
     "sm89": "spark.h3.sm89",
     "sm120": "spark.h3.sm120",
 }
-KERNEL_IMPLEMENTATIONS = {"0.2.37", "0.2.45"}
+KERNEL_IMPLEMENTATIONS = {"0.2.45"}
 
 ROOT_FILES = (
     "__init__.py",
     "comfyui_nodes.py",
     "comfyui_backend.py",
+    "comfyui_max_route.py",
     "comfyui_reblock_plan.py",
     "comfyui_dmad.py",
     "LICENSE",
 )
-SOURCE_DIRECTORIES = ("web",)
+SOURCE_DIRECTORIES = ("web", "locales/zh")
 REBLOCK_RUNTIME_FILES = (
     "landmark_direction.py",
     "landmark_initial_order.py",
@@ -99,9 +100,6 @@ GENERATED_FILES = {
     "tools/convert_larryvrh_lora_comfyui.py": "convert_larryvrh_lora_comfyui.py",
     "comfyui/assets/adaln_curve_projection.safetensors": (
         "assets/adaln_curve_projection.safetensors"
-    ),
-    "comfyui/patches/comfy-kitchen-spark-v0.2.36.patch": (
-        "patches/comfy-kitchen-spark-v0.2.36.patch"
     ),
     "comfyui/patches/comfy-kitchen-spark-v0.2.45.patch": (
         "patches/comfy-kitchen-spark-v0.2.45.patch"
@@ -183,6 +181,8 @@ def assemble(
     """Create and return an unpacked, registry-compatible custom-node tree."""
 
     _validate_platform_tag(platform_tag)
+    if len(kernel_wheels) > 1:
+        raise ValueError("supply a single spark-h3-kitchen 0.2.45 wheel per platform archive")
     if architecture not in PACKAGE_SPARK_NODES:
         raise ValueError(
             f"unsupported package architecture {architecture!r}; expected one of "
@@ -237,8 +237,6 @@ def assemble(
                 cuda_tag=cuda_tag,
                 platform_tag=platform_tag,
             )
-            if wheel.name in checksums:
-                raise ValueError(f"duplicate kernel wheel: {wheel.name}")
             bundled = shutil.copy2(wheel, wheelhouse / wheel.name)
             checksums[wheel.name] = hashlib.sha256(Path(bundled).read_bytes()).hexdigest()
 
@@ -454,7 +452,7 @@ def _validate_kernel_wheel(
         distribution, version, _, tags = parse_wheel_filename(wheel.name)
     except ValueError as error:
         raise ValueError(f"invalid kernel wheel filename: {wheel.name}") from error
-    expected_local = f"{BACKEND_LOCAL_VERSION_PREFIXES[architecture]}.{cuda_tag}.2"
+    expected_local = f"{BACKEND_LOCAL_VERSION_PREFIXES[architecture]}.{cuda_tag}.4"
     if (
         distribution != "spark-h3-kitchen"
         or version.public not in KERNEL_IMPLEMENTATIONS
@@ -516,7 +514,7 @@ def main(argv: list[str] | None = None) -> int:
         type=Path,
         action="append",
         default=[],
-        help="bundle a prebuilt backend wheel; may be repeated",
+        help="bundle one spark-h3-kitchen 0.2.45 wheel for the selected platform and GPU",
     )
     args = parser.parse_args(argv)
     if args.registry and args.kernel_wheel:

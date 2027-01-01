@@ -20,7 +20,7 @@ python tools/build_spark_release_toolkit.py \
   使用 `--platform windows --architecture sm86`。可选架构为 `sm86`、`sm89`、`sm120`。
 - 默认生成 `dist/spark-release-toolkit-linux-sm120-cu130/` 和同名 ZIP。
   `--output` 指定目标目录。`--force` 会删除并重建已有目录。
-- 可重复添加 `--wheel /path/to/wheel.whl`。生成器检查文件名中的实现版本、
+- 可传入一个 `--wheel /path/to/wheel.whl`。生成器检查文件名中的实现版本、
   平台、架构和 CUDA 标签。目标机器仍需验证实际的二进制文件。
 
 将整个工具包 ZIP 解压到目标机器，进入其中的同名目录。核对 `release.json`
@@ -41,13 +41,18 @@ python tools/build_spark_release_toolkit.py \
 并固定使用 13.0 工具链。`nvidia-smi` 显示的驱动支持上限可以高于 13.0。
 
 工具包 `full` 模式读取 `comfyui_version.py`，接受 0.38.x–0.40.x 和 0.42.x–0.48.x。
-`audit` 模式只核验 wheel。当前源码使用构建后缀为 `.2` 的后端，支持双锚点。
-已发布的 v0.2.1 安装包使用旧的 `.1` 后端，升级时请重新构建匹配的 wheel。
+`audit` 模式只核验 wheel。0.2.2 工具包只接受独立的 `spark-h3-kitchen` 0.2.45，
+构建后缀为 `.4`。宿主继续使用 ComfyUI 自带的 `comfy-kitchen`。
+审计会检查双锚点、`exact_mask` 和原生
+`diag_max` 接口。它先在 50% 预算下切换两组互补的精算掩码，再用 25% 预算从四个块中选一个。
+后一项测试将 K 的排列循环移动一个块，要求峰值修正改变均值路由的输出，并与指定
+`exact_mask` 的参考输出完全一致。`.3` 及更早的构建缺少原生 `diag_max`，升级时请重新构建匹配的 wheel。
 
 ## 3. 编译与验证
 
 以下命令使用同一个 ComfyUI Python。已有匹配 wheel 时，可把它放入
-`wheelhouse/` 并略过编译。`full` 已包含 `audit`，无需重复运行。
+`wheelhouse/` 并略过编译。请确保目录中仅有一个匹配的 Spark wheel。
+`full` 已包含 `audit`，无需重复运行。
 只检查 wheel 时将模式改为 `audit`。Windows 在两种模式下都需传入 `-ComfyUIRoot`。
 
 ### Linux
@@ -73,15 +78,14 @@ python tools/build_spark_release_toolkit.py \
 
 | Linux | Windows | 用途 |
 | --- | --- | --- |
-| `--kitchen-implementation` | `-KitchenImplementation` | 编译默认生成 0.2.37 和 0.2.45 两个独立实现。完整测速默认选 0.2.37，可在编译和验证时指定同一实现 |
+| `--kitchen-implementation` | `-KitchenImplementation` | 编译和验证均使用 0.2.45，可省略。编译命令兼容旧参数值 `all`，仍只构建 0.2.45 |
 | `--steps` | `-Steps` | 同时修改采样器和 Spark 节点步数，默认 8 |
 | `--lora-name` | `-LoraName` | 选择 `models/loras/` 中的 `.safetensors` 文件名 |
 | `--results` | `-Results` | 指定结果目录，默认 `results-full/` 或 `results-audit/` |
 | `--port` | `-Port` | ComfyUI 测试端口，默认 8628 |
 
-`audit` 检查 `wheelhouse/` 中每个 wheel 的平台、cubin 架构、原生符号和
-`spark_attn` 执行结果。独立的 `spark-h3-kitchen` 与 ComfyUI 自带的
-`comfy-kitchen` 分开安装，选择实现时无需匹配宿主的 Kitchen 版本。
+`audit` 检查 `wheelhouse/` 中 Spark wheel 的平台、cubin 架构、原生符号和
+`spark_attn` 执行结果。
 
 `full` 默认使用 LightX2V v1.0 768p 8-step LoRA 和 VDN selected prompt 06。
 三组测试共用一个 ComfyUI 进程，默认启动参数为 `--reserve-vram 1.5`，
@@ -116,11 +120,11 @@ Fidelity 正式采样的 dense 步数按总步数的 20% 向上取整，例如 4
 
 用于 [Registry 后端下载](comfy_registry_release.md) 的 GitHub Release 资产还需带版本号和
 完整平台标签。按 `release.json` 中的实际信息使用 `--output` 指定文件名。
-例如 0.2.1 的 Linux SM120 工具包可在验证后运行以下命令。
+例如 0.2.2 的 Linux SM120 工具包可在验证后运行以下命令。
 
 ```bash
 /path/to/comfyui/bin/python bundle.py \
-  --output release/ComfyUI-Spark-H3-0.2.1-linux-x86_64-sm120-cu130.zip
+  --output release/ComfyUI-Spark-H3-0.2.2-linux-x86_64-sm120-cu130.zip
 ```
 
 在仓库根目录运行 `python -m pytest -q tests/test_spark_release_toolkit.py`

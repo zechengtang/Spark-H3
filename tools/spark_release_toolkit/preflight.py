@@ -52,6 +52,8 @@ def verify_packaged_source() -> None:
     expected = json.loads((KIT / "source-sha256.json").read_text(encoding="utf-8"))
     paths = [f"ComfyUI-Spark-H3/h3_sparse_attention/{name}" for name in PLANNER_FILES]
     paths.append("ComfyUI-Spark-H3/comfyui_reblock_plan.py")
+    paths.append("ComfyUI-Spark-H3/comfyui_max_route.py")
+    paths.append("ComfyUI-Spark-H3/comfyui_backend.py")
     paths.append("ComfyUI-Spark-H3/comfyui_nodes.py")
     paths.append("lightx2v_workflow.json")
     for relative in paths:

@@ -50,7 +50,7 @@ diff --git a/comfy_kitchen/backends/cuda/__init__.py b/comfy_kitchen/backends/cu
      "sol_key_order",
      "vsa2_attn",
      "adaln",
-@@ -3570,6 +3572,178 @@
+@@ -3570,6 +3572,221 @@
      return out
 
 
@@ -109,11 +109,22 @@ diff --git a/comfy_kitchen/backends/cuda/__init__.py b/comfy_kitchen/backends/cu
 +    video_start: int = 0,
 +    query_anchors: torch.Tensor | None = None,
 +    reference_blocks: int = -1,
++    exact_mask: torch.Tensor | None = None,
++    diag_max: bool = False,
 +) -> torch.Tensor:
 +    """Spark-H3 attention on the native comfy-kitchen Sol kernel stack.
 +
-+    Top-k uses Sol's official quantized-centroid routing.  Optional head-wise
-+    reblocking is fused into Sol preprocessing and the exact output scatter;
++    diag_max raises centred INT8 routing scores with same-token BF16
++    peaks before native top-k selection. Requires two permutations and
++    matching exact suffixes. Keep exact_mask for reference comparisons.
++    By default, top-k uses Sol's quantized-centroid routing. An external
++    exact_mask replaces scoring and selection with packed int32 decisions
++    [B, H, N, ceil(N/32)] for N = ceil(T/64). Bit (k % 32) of word (k // 32)
++    selects key block k in the reblocked order. The mask sets the budget.
++    Sinks, dense query rows, incomplete video blocks and forced local blocks
++    remain exact. For separate roles, pass both sink ranges starting at the
++    sum of complete role blocks. Ratio 1 selects all, ratio 0 is tau-only.
++    Optional head-wise reblocking is fused into preprocessing and output scatter;
 +    KV summaries use one global anchor, or two supplied role anchors selected
 +    by each query block. Both roles share routing candidates. Summaries are
 +    consumed per query row or per query-block centroid.
@@ -188,6 +199,36 @@ diff --git a/comfy_kitchen/backends/cuda/__init__.py b/comfy_kitchen/backends/cu
 +    if effective_topk:
 +        topk_count = _topk_count(ntb - _sink_count(ntb, sb[0], sb[1]), effective_topk)
 +    words = (ntb + 31) // 32
++    if type(diag_max) is not bool:
++        raise TypeError("spark_attn: diag_max must be bool")
++    if diag_max:
++        if exact_mask is not None or topk_ratio == 0:
++            raise ValueError("spark_attn: diag_max cannot use exact_mask or tau routing")
++        if q.dtype != torch.bfloat16 or not has_reblock:
++            raise ValueError("spark_attn: diag_max requires BF16 Q/K and both permutations")
++        sparse = ntb if sb[0] == sb[1] else sb[0]
++        if (sb != sq or not 0 < sparse <= video_tokens // 64 or
++                (sb[0] != sb[1] and sb[1] != ntb)):
++            raise ValueError("spark_attn: diag_max needs matching exact suffix sinks after complete video blocks")
++        if max(1, round(topk_ratio * sparse)) >= sparse:
++            # Native Sol otherwise clamps to n-1, even for a single block.
++            topk_count, effective_tau, diag_max = -1, -1e9, False
++        elif force_local_blocks:
++            raise ValueError("spark_attn: diag_max cannot force local blocks with partial top-k")
++        elif getattr(_C, "SPARK_DIAG_MAX_ABI", 0) < 1:
++            raise RuntimeError("diag_max requires rebuilding the spark-h3-kitchen CUDA extension")
++    if exact_mask is not None:
++        if getattr(_C, "SPARK_EXACT_MASK_ABI", 0) < 1:
++            raise RuntimeError("exact_mask requires rebuilding the spark-h3-kitchen CUDA extension")
++        if topk_ratio == 0:
++            raise ValueError("spark_attn: exact_mask is incompatible with tau routing")
++        shape = (batch, heads, ntb, words)
++        if (not isinstance(exact_mask, torch.Tensor) or exact_mask.shape != shape
++                or exact_mask.dtype != torch.int32 or exact_mask.device != q.device
++                or not exact_mask.is_cuda or not exact_mask.is_contiguous()):
++            raise ValueError(f"spark_attn: exact_mask must be contiguous int32 {shape} on q.device")
++        if all_exact:
++            topk_count = ntb
 +    plan = _C.spark_sol_attn_plan(batch, tokens, heads, token_aug=0)
 +    workspace = torch.empty(plan["total"], dtype=torch.uint8, device=q.device)
 +    route_bits = torch.empty((batch, heads, ntb, words), dtype=torch.int32, device=q.device)
@@ -222,6 +263,8 @@ diff --git a/comfy_kitchen/backends/cuda/__init__.py b/comfy_kitchen/backends/cu
 +        reweight=reweight,
 +        **({"video_start": video_start} if video_start else {}),
 +        **({"reference_blocks": reference_blocks} if roles == 2 else {}),
++        **({"exact_mask": _wrap_for_dlpack(exact_mask)} if exact_mask is not None else {}),
++        **({"diag_max": True} if diag_max else {}),
 +    )
 +    return out
 +
@@ -232,7 +275,7 @@ diff --git a/comfy_kitchen/backends/cuda/__init__.py b/comfy_kitchen/backends/cu
 diff --git a/comfy_kitchen/backends/cuda/dlpack_bindings.cpp b/comfy_kitchen/backends/cuda/dlpack_bindings.cpp
 --- a/comfy_kitchen/backends/cuda/dlpack_bindings.cpp
 +++ b/comfy_kitchen/backends/cuda/dlpack_bindings.cpp
-@@ -5273,6 +5273,344 @@
+@@ -5273,6 +5273,380 @@
 
  void register_int8_decode(nb::module_& m);
 
@@ -287,7 +330,7 @@ diff --git a/comfy_kitchen/backends/cuda/dlpack_bindings.cpp b/comfy_kitchen/bac
 +        const void*, const void*, int, float, float, const void*,
 +        int, int, int, int,
 +        int64_t, int64_t, int64_t, int64_t, int64_t, int64_t,
-+        int64_t, int64_t, int64_t, cudaStream_t, int, int, int, int);
++        int64_t, int64_t, int64_t, cudaStream_t, int, int, int, int, const void*, int);
 +}
 +static void need_elems(const nb::ndarray<nb::device::cuda>& a, int64_t n, const char* who, const char* what) {
 +    if ((int64_t)a.size() != n)
@@ -395,7 +438,8 @@ diff --git a/comfy_kitchen/backends/cuda/dlpack_bindings.cpp b/comfy_kitchen/bac
 +    std::optional<nb::ndarray<nb::device::cuda>> query_permutation = std::nullopt,
 +    std::optional<nb::ndarray<nb::device::cuda>> key_permutation = std::nullopt,
 +    bool block_tail = false, bool reweight = true,
-+    bool force_local_blocks = false, int64_t video_start = 0, int64_t reference_blocks = -1)
++    bool force_local_blocks = false, int64_t video_start = 0, int64_t reference_blocks = -1,
++    std::optional<nb::ndarray<nb::device::cuda>> exact_mask = std::nullopt, bool diag_max = false)
 +{
 +    if (q.ndim() != 4) throw std::runtime_error("spark_attn: q must be BTHD");
 +    const int64_t B = q.shape(0), T = q.shape(1), H = q.shape(2), D = q.shape(3);
@@ -417,6 +461,37 @@ diff --git a/comfy_kitchen/backends/cuda/dlpack_bindings.cpp b/comfy_kitchen/bac
 +    need_contiguous(out, "spark_attn", "out");
 +    need_workspace(workspace, B, T, H, 0, "spark_attn");
 +    need_elems(route_bits, B * H * NQ * W, "spark_attn", "route_bits");
++    if (diag_max) {
++        const int64_t prefix = sink_start == sink_end ? NTB : sink_start;
++        if (force_local_blocks || threshold || exact_mask || elem != 0 || !query_permutation || !key_permutation ||
++            topk_count < 1 || topk_count >= prefix || prefix > video_tokens / 64 ||
++            sink_start != sink_q_start || sink_end != sink_q_end ||
++            (sink_start != sink_end && sink_end != NTB))
++            throw std::runtime_error("spark_attn: diag_max needs BF16, partial top-k without forced local blocks, permutations and matching suffix sinks");
++        need_contiguous(q, "spark_attn", "diag_max q");
++        need_contiguous(k, "spark_attn", "diag_max k");
++        if (k.device_id() != q.device_id() || query_permutation->device_id() != q.device_id() ||
++            key_permutation->device_id() != q.device_id())
++            throw std::runtime_error("spark_attn: diag_max tensors must be on q.device");
++    }
++    if (exact_mask) {
++        const auto& mask = *exact_mask;
++        if (threshold || topk_count < 0 || topk_count > NTB)
++            throw std::runtime_error("spark_attn: exact_mask requires top-k routing without threshold");
++        if (mask.dtype() != nb::dtype<int32_t>() || mask.device_id() != q.device_id() ||
++            mask.ndim() != 4 || mask.shape(0) != (size_t)B || mask.shape(1) != (size_t)H ||
++            mask.shape(2) != (size_t)NTB || mask.shape(3) != (size_t)W ||
++            reinterpret_cast<uintptr_t>(mask.data()) % alignof(uint32_t))
++            throw std::runtime_error("spark_attn: exact_mask must be int32 (B,H,NTB,W) on q.device");
++        need_contiguous(mask, "spark_attn", "exact_mask");
++        need_contiguous(route_bits, "spark_attn", "route_bits");
++        if (route_bits.dtype() != nb::dtype<int32_t>() || route_bits.device_id() != q.device_id())
++            throw std::runtime_error("spark_attn: route_bits must be int32 on q.device");
++        const uintptr_t src = reinterpret_cast<uintptr_t>(mask.data());
++        const uintptr_t dst = reinterpret_cast<uintptr_t>(route_bits.data());
++        if ((src < dst ? dst - src : src - dst) < mask.size() * sizeof(uint32_t))
++            throw std::runtime_error("spark_attn: exact_mask and route_bits must not overlap");
++    }
 +    need_elems(anchor, roles * B * H * D, "spark_attn", "anchor");
 +    need_elems(ak, roles * B * H * NTB * D, "spark_attn", "ak");
 +    need_elems(av, roles * B * H * NTB * D, "spark_attn", "av");
@@ -462,7 +537,8 @@ diff --git a/comfy_kitchen/backends/cuda/dlpack_bindings.cpp b/comfy_kitchen/bac
 +        k.stride(0), k.stride(1), k.stride(2),
 +        v.stride(0), v.stride(1), v.stride(2),
 +        reinterpret_cast<cudaStream_t>(stream_ptr), block_tail ? 1 : 0,
-+        reweight ? 1 : 0, force_local_blocks ? 1 : 0, (int)reference_blocks);
++        reweight ? 1 : 0, force_local_blocks ? 1 : 0, (int)reference_blocks,
++        exact_mask ? exact_mask->data() : nullptr, diag_max ? 1 : 0);
 +}
 +
 +void spark_sol_producer_begin_py(nb::ndarray<nb::device::cuda> workspace,
@@ -539,6 +615,8 @@ diff --git a/comfy_kitchen/backends/cuda/dlpack_bindings.cpp b/comfy_kitchen/bac
 +          nb::arg("video_tokens"), nb::arg("stream_ptr"));
 +
 +    m.attr("SPARK_SEP_VIDEO_ABI") = 1;
++    m.attr("SPARK_EXACT_MASK_ABI") = 1;
++    m.attr("SPARK_DIAG_MAX_ABI") = 1;
 +    m.def("spark_attn", &spark_attn,
 +          "Spark-H3 top-k attention with global virtual-query reweighting",
 +          nb::arg("q"), nb::arg("k"), nb::arg("v"), nb::arg("out"),
@@ -553,7 +631,8 @@ diff --git a/comfy_kitchen/backends/cuda/dlpack_bindings.cpp b/comfy_kitchen/bac
 +          nb::arg("key_permutation") = nb::none(), nb::arg("block_tail") = false,
 +          nb::arg("reweight") = true,
 +          nb::arg("force_local_blocks") = false,
-+          nb::arg("video_start") = 0, nb::arg("reference_blocks") = -1);
++          nb::arg("video_start") = 0, nb::arg("reference_blocks") = -1,
++          nb::arg("exact_mask") = nb::none(), nb::arg("diag_max") = false);
 +
 +    m.def("spark_sol_producer_begin", &spark_sol_producer_begin_py,
 +          nb::arg("workspace"), nb::arg("batch"), nb::arg("seq_len"),
@@ -581,7 +660,7 @@ diff --git a/comfy_kitchen/backends/cuda/spark_h3/h3_core.cu b/comfy_kitchen/bac
 new file mode 100644
 --- /dev/null
 +++ b/comfy_kitchen/backends/cuda/spark_h3/h3_core.cu
-@@ -0,0 +1,557 @@
+@@ -0,0 +1,622 @@
 +/*
 + * SPDX-FileCopyrightText: Copyright (c) 2025 Comfy Org. All rights reserved.
 + * SPDX-License-Identifier: Apache-2.0
@@ -624,7 +703,7 @@ new file mode 100644
 +                           int, int, int, int, int, int, int,
 +                           int64_t, int64_t, int64_t, int64_t, int64_t, int64_t,
 +                           int64_t, int64_t, int64_t, float, float, int,
-+                           const void*, const void*, int, int, cudaStream_t);
++                           const void*, const void*, int, int, cudaStream_t, int32_t* = nullptr);
 +size_t spark_sol_preprocess_scratch_bytes(int, int, int);
 +void spark_launch_sol_producer(
 +    const void* qkv, const void* fab, const void* qw, const void* kw,
@@ -649,7 +728,9 @@ new file mode 100644
 +                      const void*, const void*, void*, void*, void*, void*, void*, void*,
 +                      void*, void*, const void*, int, int,
 +                      int, int, int, int, int, int, int, int, int, int, int,
-+                      float, cudaStream_t);
++                      float, cudaStream_t, const void* = nullptr, const void* = nullptr,
++                      const void* = nullptr, const void* = nullptr, const void* = nullptr,
++                      int = 0, int = 0, int = 0);
 +void spark_launch_sol_exact(
 +    const void*, const void*, const void*, const void*, const void*, const void*,
 +    const void*, const void*, const void*, const void*, const void*,
@@ -897,6 +978,50 @@ new file mode 100644
 +
 +thread_local SparkAuxStream spark_aux_stream;
 +
++// Each warp compacts one external mask row into Sol's exact block list.
++// A sink or dense row can only add exact work. Bits beyond NTB are ignored.
++__global__ void spark_exact_mask_kernel(
++    const uint32_t* __restrict__ exact_mask, uint32_t* __restrict__ route_bits,
++    uint16_t* __restrict__ idx, int32_t* __restrict__ cnt,
++    __nv_bfloat16* __restrict__ o_part, float* __restrict__ m_part, float* __restrict__ l_part,
++    int ntb, int video_blocks, int sink_s, int sink_e, int sink_qs, int sink_qe, int force_local)
++{
++    const int qb = blockIdx.x * (blockDim.x / 32) + threadIdx.x / 32;
++    if (qb >= ntb) return;
++    const int lane = threadIdx.x & 31;
++    const int64_t row = (int64_t)blockIdx.y * ntb + qb;
++    const int words = (ntb + 31) / 32;
++    const bool dense = qb >= video_blocks || (qb >= sink_qs && qb < sink_qe);
++
++    // The downstream exact and tail kernels resume an empty online softmax.
++    #pragma unroll
++    for (int d = lane; d < HD; d += 32)
++        o_part[row * HD + d] = __float2bfloat16(0.f);
++    if (lane == 0) {
++        m_part[row] = spark_sol::NEG;
++        l_part[row] = 0.f;
++    }
++
++    int n = 0;
++    for (int w = 0; w < words; ++w) {
++        const int kb = 32 * w + lane;
++        const int64_t offset = row * words + w;
++        const uint32_t bits = exact_mask[offset];
++        const bool selected = kb < ntb && (dense || kb >= video_blocks ||
++            (kb >= sink_s && kb < sink_e) || (force_local && abs(kb - qb) <= 1) ||
++            (bits & (1u << lane)));
++        const uint32_t keep = __ballot_sync(0xffffffffu, selected);
++        const uint32_t tail = __ballot_sync(0xffffffffu, kb < ntb && !selected);
++        if (lane == 0) route_bits[offset] = tail;
++        if (selected) {
++            const int rank = __popc(keep & ((1u << lane) - 1u));
++            idx[row * ntb + n + rank] = (uint16_t)kb;
++        }
++        n += __popc(keep);
++    }
++    if (lane == 0) cnt[row] = n;
++}
++
 +}  // namespace
 +
 +// Plan dims and slot offsets, in the order spark_sol_attn_plan_names lists them.
@@ -1057,13 +1182,18 @@ new file mode 100644
 +    int64_t qs_b, int64_t qs_t, int64_t qs_h,
 +    int64_t ks_b, int64_t ks_t, int64_t ks_h,
 +    int64_t vs_b, int64_t vs_t, int64_t vs_h, cudaStream_t stream, int block_tail,
-+    int reweight, int force_local_blocks, int reference_blocks)
++    int reweight, int force_local_blocks, int reference_blocks, const void* exact_mask, int diag_max)
 +{
 +    if (head_dim != HD)
 +        throw std::runtime_error("spark_attn supports head_dim 128");
 +    validate_shape(batch, seq_len, num_heads);
 +    const Plan p(batch, seq_len, num_heads, 0);
 +    char* w = reinterpret_cast<char*>(workspace);
++    // In fixed-budget mode route returns before writing oPart. Its 128
++    // BF16s per block fit 64 int32 K owners, right up to selection.
++    static_assert(HD * sizeof(uint16_t) == BLK * sizeof(int32_t), "K owner capacity");
++    const int sparse_blocks = diag_max ? (sink_start == sink_end ? p.NTB : sink_start) : 0;
++    int32_t* k_owner = diag_max ? reinterpret_cast<int32_t*>(w + p.oPart) : nullptr;
 +    const float scale_log2 = scale * 1.4426950408889634f;
 +    spark_launch_sol_preprocess(q, k, v, w + p.qiP, w + p.qs, w + p.kiP, w + p.ksb,
 +                          w + p.kciP, w + p.kcs, w + p.vcT, w + p.thr,
@@ -1072,7 +1202,7 @@ new file mode 100644
 +                          batch, seq_len, p.Tp, num_heads, p.NTB, p.NPAD, p.NQ,
 +                          qs_b, qs_t, qs_h, ks_b, ks_t, ks_h, vs_b, vs_t, vs_h,
 +                          tau, scale_log2, elem, query_permutation, key_permutation,
-+                          permutation_index64, video_tokens, stream);
++                          permutation_index64, video_tokens, stream, k_owner);
 +    const int rtp = ((p.NTB + BLK - 1) / BLK) * BLK;
 +    const size_t bh = (size_t)batch * num_heads;
 +    const void* kmean = reinterpret_cast<const float*>(w + p.scratch) +
@@ -1109,14 +1239,28 @@ new file mode 100644
 +                          batch, seq_len, p.Tp, num_heads,
 +                          vs_b, vs_t, vs_h, elem, key_permutation,
 +                          permutation_index64, video_tokens, stream);
-+    const void* thr = ext_threshold ? ext_threshold : (const void*)(w + p.thr);
-+    spark_launch_sol_route(w + p.cen8, w + p.cens, w + p.kciP, w + p.kcs,
-+                     w + p.vcT, w + p.vsc, thr,
-+                     w + p.idx, w + p.cnt, w + p.oPart, w + p.mPart, w + p.lPart,
-+                     nullptr, nullptr, route_bits, nullptr, topk_count, 0,
-+                     force_local_blocks,
-+                     batch, seq_len, num_heads, p.NTB, p.NPAD, p.NQ,
-+                     sink_start, sink_end, sink_q_start, sink_q_end, scale_log2, stream);
++    if (exact_mask) {
++        // A ratio of one overrides even a sparse external mask.
++        const int video_blocks = topk_count == p.NTB ? 0 : video_tokens / BLK;
++        const dim3 grid((p.NQ + 3) / 4, batch * num_heads);
++        spark_exact_mask_kernel<<<grid, 128, 0, stream>>>(
++            static_cast<const uint32_t*>(exact_mask), static_cast<uint32_t*>(route_bits),
++            reinterpret_cast<uint16_t*>(w + p.idx), reinterpret_cast<int32_t*>(w + p.cnt),
++            reinterpret_cast<__nv_bfloat16*>(w + p.oPart), reinterpret_cast<float*>(w + p.mPart),
++            reinterpret_cast<float*>(w + p.lPart), p.NTB, video_blocks,
++            sink_start, sink_end, sink_q_start, sink_q_end, force_local_blocks);
++    } else {
++        const void* thr = ext_threshold ? ext_threshold : (const void*)(w + p.thr);
++        spark_launch_sol_route(w + p.cen8, w + p.cens, w + p.kciP, w + p.kcs,
++                         w + p.vcT, w + p.vsc, thr,
++                         w + p.idx, w + p.cnt, w + p.oPart, w + p.mPart, w + p.lPart,
++                         nullptr, nullptr, route_bits, nullptr, topk_count, 0,
++                         force_local_blocks,
++                         batch, seq_len, num_heads, p.NTB, p.NPAD, p.NQ,
++                         sink_start, sink_end, sink_q_start, sink_q_end, scale_log2, stream,
++                         q, k, w + p.qmean, kmean, query_permutation,
++                         permutation_index64, video_tokens, sparse_blocks);
++    }
 +    if (reweight) cudaStreamWaitEvent(stream, spark_aux_stream.summary_done, 0);
 +    if (block_tail)
 +        launch_spark_block_tail(w + p.cen8, w + p.cens, rki, rksb, rv, route_bits,
@@ -1562,7 +1706,7 @@ diff --git a/comfy_kitchen/backends/cuda/spark_h3/h3_core_preprocess.cu b/comfy_
 new file mode 100644
 --- /dev/null
 +++ b/comfy_kitchen/backends/cuda/spark_h3/h3_core_preprocess.cu
-@@ -0,0 +1,374 @@
+@@ -0,0 +1,378 @@
 +/*
 + * SPDX-FileCopyrightText: Copyright (c) 2025 Comfy Org. All rights reserved.
 + * SPDX-License-Identifier: Apache-2.0
@@ -1784,7 +1928,7 @@ new file mode 100644
 +                       int T, int Tp, int H,
 +                       int64_t sb, int64_t st, int64_t sh,
 +                       const void* __restrict__ permutation,
-+                       int index64, int video_tokens) {
++                       int index64, int video_tokens, int32_t* __restrict__ k_owner) {
 +    __shared__ __align__(16) E sK[BLK * LD_TILE];
 +    const int n = blockIdx.x, bh = blockIdx.y;
 +    const int batch = bh / H, head = bh % H;
@@ -1795,6 +1939,10 @@ new file mode 100644
 +        uint4 val = make_uint4(0u, 0u, 0u, 0u);
 +        if (t < len) {
 +            const int src_t = source_token(t0 + t, permutation, index64, video_tokens, bh, H);
++            // Record all K owners, including both role tails. One writer per
++            // original video token, reusing the permutation already loaded.
++            if (k_owner && c8 == 0 && t0 + t < video_tokens && (unsigned)src_t < (unsigned)video_tokens)
++                k_owner[(size_t)bh * video_tokens + src_t] = n;
 +            val = *reinterpret_cast<const uint4*>(
 +                k + batch * sb + (int64_t)src_t * st + head * sh + c8);
 +        }
@@ -1876,7 +2024,7 @@ new file mode 100644
 +    int64_t vs_b, int64_t vs_t, int64_t vs_h,
 +    float tau, float scale_log2,
 +    const void* query_permutation, const void* key_permutation,
-+    int permutation_index64, int video_tokens, cudaStream_t stream)
++    int permutation_index64, int video_tokens, cudaStream_t stream, int32_t* k_owner)
 +{
 +    const Scratch s = carve_scratch(scratch, B, H, NPAD);
 +
@@ -1898,7 +2046,7 @@ new file mode 100644
 +    prep_k<E><<<dim3(NTB, B * H), HD, 0, stream>>>(
 +        (const E*)k, s.kmean, (int8_t*)kiP, (float2*)ksb,
 +        (const float*)key_bias, (const int32_t*)blen, T, Tp, H, ks_b, ks_t, ks_h,
-+        key_permutation, permutation_index64, video_tokens);
++        key_permutation, permutation_index64, video_tokens, k_owner);
 +}
 +
 +void spark_launch_sol_preprocess(
@@ -1912,13 +2060,13 @@ new file mode 100644
 +    int64_t vs_b, int64_t vs_t, int64_t vs_h,
 +    float tau, float scale_log2, int elem,
 +    const void* query_permutation, const void* key_permutation,
-+    int permutation_index64, int video_tokens, cudaStream_t stream)
++    int permutation_index64, int video_tokens, cudaStream_t stream, int32_t* k_owner)
 +{
 +    auto fn = elem == spark_sol::SOL_FP16 ? preprocess_launch<__half> : preprocess_launch<__nv_bfloat16>;
 +    fn(q, k, v, qiP, qs, kiP, ksb, kciP, kcs, vcT, threshold, cen8, cens, vsc, qmean,
 +       scratch, key_bias, blen, B, T, Tp, H, NTB, NPAD, NQ,
 +       qs_b, qs_t, qs_h, ks_b, ks_t, ks_h, vs_b, vs_t, vs_h, tau, scale_log2,
-+       query_permutation, key_permutation, permutation_index64, video_tokens, stream);
++       query_permutation, key_permutation, permutation_index64, video_tokens, stream, k_owner);
 +}
 +
 +size_t spark_sol_preprocess_scratch_bytes(int B, int H, int NPAD) {
@@ -2166,7 +2314,7 @@ diff --git a/comfy_kitchen/backends/cuda/spark_h3/h3_core_route.cu b/comfy_kitch
 new file mode 100644
 --- /dev/null
 +++ b/comfy_kitchen/backends/cuda/spark_h3/h3_core_route.cu
-@@ -0,0 +1,501 @@
+@@ -0,0 +1,591 @@
 +/*
 + * SPDX-FileCopyrightText: Copyright (c) 2025 Comfy Org. All rights reserved.
 + * SPDX-License-Identifier: Apache-2.0
@@ -2636,6 +2784,85 @@ new file mode 100644
 +#endif
 +}
 +
++// One CTA owns a sparse Q block. Read the original BF16 pair, not the
++// independently permuted rows or the centred/quantized K carrier.
++__global__ void spark_diag_max_kernel(
++    const __nv_bfloat16* __restrict__ q, const __nv_bfloat16* __restrict__ k,
++    const float* __restrict__ qmean, const float* __restrict__ kmean,
++    const void* __restrict__ qperm, const int32_t* __restrict__ k_owner,
++    __half* __restrict__ scores, int index64, int video_tokens, int T, int H,
++    int NTB, int NPAD, int NQ, int sparse_blocks, float scale_log2) {
++#if SOL_SM80
++    static_assert(BQ == 64 && HD == 128, "Spark diagonal tile");
++    const int qb = blockIdx.x, bh = blockIdx.y;
++    const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5;
++    const size_t row = (size_t)bh * NQ + qb;
++    const size_t base = (size_t)bh * video_tokens;
++    __shared__ int owner[BQ];
++    __shared__ float peaks[BQ];
++    __shared__ float shift;
++
++    // The FP16 INT8 route scores have already lost this row's common
++    // Q-mean dot K-mean shift. Subtract it once, *not* Q_t dot K-mean.
++    if (warp == 0) {
++        const float* qm = qmean + ((size_t)bh * NPAD + qb) * HD;
++        const float* km = kmean + (size_t)bh * HD;
++        float dot = 0.f;
++        #pragma unroll
++        for (int d = lane; d < HD; d += 32)
++            dot = fmaf(qm[d], km[d], dot);
++        #pragma unroll
++        for (int s = 16; s; s >>= 1)
++            dot += __shfl_down_sync(0xffffffffu, dot, s);
++        if (!lane) shift = dot * scale_log2;
++    }
++
++    // Eight warps, one warp per token at a time. Both loads are coalesced.
++    #pragma unroll 2
++    for (int i = warp; i < BQ; i += 8) {
++        const size_t pi = base + qb * BQ + i;
++        const int t = index64 ? (int)static_cast<const int64_t*>(qperm)[pi]
++                              : static_cast<const int32_t*>(qperm)[pi];
++        const int kb = (unsigned)t < (unsigned)video_tokens ? k_owner[base + t] : -1;
++        if (!lane) owner[i] = kb;
++        if ((unsigned)kb >= (unsigned)sparse_blocks) continue;  // K tail
++        const size_t offset = (((size_t)(bh / H) * T + t) * H + bh % H) * HD;
++        float dot = 0.f;
++        #pragma unroll
++        for (int d = lane * 2; d < HD; d += 64) {
++            const float2 a = __bfloat1622float2(*reinterpret_cast<const __nv_bfloat162*>(q + offset + d));
++            const float2 b = __bfloat1622float2(*reinterpret_cast<const __nv_bfloat162*>(k + offset + d));
++            dot = fmaf(a.x, b.x, dot);
++            dot = fmaf(a.y, b.y, dot);
++        }
++        #pragma unroll
++        for (int s = 16; s; s >>= 1)
++            dot += __shfl_down_sync(0xffffffffu, dot, s);
++        if (!lane) peaks[i] = dot;
++    }
++    __syncthreads();
++
++    // One writer per distinct owner. Both warps read the same small shared
++    // tables by broadcast. A repeated K block cannot lose a stronger peak
++    // or race a neighbouring half (including the end of an odd-length row).
++    if (tid < BQ) {
++        const int kb = owner[tid];
++        if ((unsigned)kb >= (unsigned)sparse_blocks) return;
++        float peak = peaks[tid];
++        #pragma unroll 8
++        for (int j = 0; j < BQ; ++j) {
++            if (owner[j] != kb) continue;
++            if (j < tid) return;
++            peak = fmaxf(peak, peaks[j]);
++        }
++        __half* score = scores + row * NTB + kb;
++        const float corrected = peak * scale_log2 - shift - 12.f;
++        if (corrected > __half2float(*score)) *score = __float2half_rn(corrected);
++    }
++#endif
++}
++
++
 +}  // namespace
 +
 +void spark_launch_sol_route(
@@ -2648,7 +2875,9 @@ new file mode 100644
 +    const void* blen, int topk_count, int tail, int force_local,
 +    int B, int T, int H, int NTB, int NPAD, int NQ,
 +    int sink_s, int sink_e, int sink_qs, int sink_qe, float scale_log2,
-+    cudaStream_t stream)
++    cudaStream_t stream,
++    const void* diag_q, const void* diag_k, const void* diag_qmean, const void* diag_kmean,
++    const void* qperm, int index64, int video_tokens, int sparse_blocks)
 +{
 +    dim3 grid((NQ + BQ - 1) / BQ, B * H);
 +    spark_sol_route_kernel<<<grid, NTHREADS, 0, stream>>>(
@@ -2660,6 +2889,15 @@ new file mode 100644
 +        (uint32_t*)reweight_bits, (const int32_t*)blen, topk_count, tail, force_local,
 +        T, NTB, NPAD, NQ, sink_s, sink_e, sink_qs, sink_qe,
 +        scale_log2);
++    if (topk_count >= 0 && sparse_blocks > 0) {
++        // Same stream: all FP16 scores are available and o_part still holds
++        // the inverse K block map. Selection consumes scores and resets o_part.
++        spark_diag_max_kernel<<<dim3(sparse_blocks, B * H), 256, 0, stream>>>(
++            static_cast<const __nv_bfloat16*>(diag_q), static_cast<const __nv_bfloat16*>(diag_k),
++            static_cast<const float*>(diag_qmean), static_cast<const float*>(diag_kmean),
++            qperm, static_cast<const int32_t*>(o_part), static_cast<__half*>(blk_idx),
++            index64, video_tokens, T, H, NTB, NPAD, NQ, sparse_blocks, scale_log2);
++    }
 +    if (topk_count >= 0) {
 +        spark_sol_topk_select_kernel<<<dim3(NQ, B * H), 256, 0, stream>>>(
 +            (uint16_t*)blk_idx, (int32_t*)blk_cnt, (__nv_bfloat16*)o_part,

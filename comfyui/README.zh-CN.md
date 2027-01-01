@@ -13,16 +13,20 @@ GeForce RTX 30 系选 SM86，40 系选 SM89，50 系及 RTX PRO 5000/6000 Blackw
 
 ## 安装
 
-[Spark-H3 v0.2.1](https://github.com/zechengtang/Spark-H3/releases/tag/comfyui-v0.2.1)
-支持 ComfyUI 0.38.x–0.40.x 和 0.42.x–0.48.x。请按操作系统和 GPU 架构下载对应的 ZIP，
-依照[中文安装指南](INSTALL.zh-CN.md)解压，用启动 ComfyUI 的 Python 运行安装脚本。
+Spark-H3 v0.2.2 支持 ComfyUI 0.38.x–0.40.x 和 0.42.x–0.48.x。
+CUDA 13.0 预编译包覆盖 **Windows SM86、Windows SM120 和 Linux SM120**。
+Registry 包不含 wheel，Linux SM86 及两个平台的 SM89 需自行构建后端。
+
+新安装和升级均请依照[中文安装指南](INSTALL.zh-CN.md)，用启动 ComfyUI 的 Python 运行新版 `install.py`。
+安装器仅使用独立的 `spark-h3-kitchen` 0.2.45（构建后缀 `.4`），保留宿主 ComfyUI 所需的官方 `comfy-kitchen`。
+从 [v0.2.1](https://github.com/zechengtang/Spark-H3/releases/tag/comfyui-v0.2.1) 升级时，请删除旧命令中指定独立后端 0.2.37 或 0.2.39 的参数。
 
 ## 模型与工作流
 
 从 [Comfy-Org 的 MiniMax-H3 仓库](https://huggingface.co/Comfy-Org/MiniMax-H3/tree/main)下载原生模型，按 ComfyUI 的目录放置：扩散模型放 `models/diffusion_models`，文本编码器放 `models/text_encoders`，视频和音频 VAE 放 `models/vae`。也可以通过 `extra_model_paths.yaml` 使用已有模型目录。示例默认使用官方 `minimax_h3_video_vae_fp16.safetensors`。VAE 选择不改变 Spark attention 算法。
 
 建议先将 ZIP 的 `workflows/` 目录下的原始 MiniMax-H3 示例拖入画布，检查模型文件名。
-下表链接的仓库示例使用 SM120 节点。使用 SM86 或 SM89 时，请选择对应安装包里的工作流，
+下表链接的仓库示例使用 SM120 节点。使用 SM86 或 SM89 时，请选择 Registry 包中对应架构的工作流，
 或将 Spark 节点换成匹配本机 GPU 的版本。
 
 | 工作流示例 | 视频时长 | 配置 |
@@ -44,6 +48,9 @@ ZIP 包含前五个工作流，所需的额外权重和第三方节点须另行�
 `steps` 填采样器实际调用模型的次数。默认 `strict=true`，遇到不支持的输入会报错。
 完整参数见 [Spark 节点参数说明](../docs/comfyui_spark_node_parameters.md)。
 
+提醒按钮、`target-video` 警告和悬停说明跟随 ComfyUI 界面语言。简体中文界面显示简体中文，
+其他语言（包括繁体中文）默认使用英文。切换语言不会改变旧工作流的参数值和连线。
+
 Spark 节点最前面的 `mode` 按 `fidelity / speed / custom / dense` 排列。
 `fidelity`（默认）填入 20% dense 预热，`speed` 填入
 `warmup_mode=warmup_ratio, warmup_ratio=0`，`custom` 使用手动 warmup 配置，
@@ -56,19 +63,39 @@ Spark 节点最前面的 `mode` 按 `fidelity / speed / custom / dense` 排列�
 按钮：“双采高分辨率二阶段：建议使用 mode=speed → 一键切换”。点击即可应用
 speed 预设。
 
-从 v0.2.1 起，新节点和省略 `sparse_scope` 的 API 调用默认使用 `joint-video`。
-已保存或显式指定的 `target-video` 仍然有效。在旧 Ref2VA 工作流中启用联合稀疏时，
-请手动切换到 `joint-video` 并保存。两种设置的区别见[稀疏注意力范围图示](../docs/sparse_scope.md)。
+Ref2VA 可通过 `sparse_scope` 选择参与稀疏注意力的视频范围。
+新节点和省略该参数的 API 调用默认使用 `joint-video`。
 
-Ref2VA 使用 `joint-video` 时，会把具有多个时间位置的参考视频视觉 token 和
-生成目标视频放入同一个稀疏域，统一执行 Reblock、Top-K 和 Reweight；静态参考图、
-文本、参考音频和目标音频仍保持 exact。没有参考视频视觉 token 时，`joint-video`
-自动使用完全相同的 target-video 路径。由于 `joint-video` 会扩大候选集合，建议优先使用
-`topk_ratio`；固定 `topk_blocks` 在更大候选集合中对应的实际比例会降低。
+| 范围 | 参考视频和目标视频的处理方式 |
+| --- | --- |
+| `joint-video`（默认） | 两者联合分组，统一执行 Reblock、Top-K 和 Reweight。 |
+| `sep-video` | 两者分别分组，按 query 所属视频使用各自的 Reweight 统计，共享 Top-K 候选池。 |
+| `target-video` | **Ref2VA 开销较高，不建议常规使用。** 仅目标视频内部使用稀疏注意力。所有涉及参考视频的交互都精确计算，不占 Top-K 预算。 |
 
-`producer_chunk` 是 Spark Q/K/V producer 每次处理的 token 数，默认 `16384`，
-必须是 64 的正整数倍。减小它可能降低 producer 阶段的临时显存，但会增加分块调用
-开销；未经实测建议保持默认值。该设置只影响 Python 运行时分块，不需要重新编译 wheel。
+静态参考图、文本和音频始终精确计算。没有多时间位置的参考视频时，三种范围都走相同的目标视频路径。
+当参考视频增加候选块数时，建议用 `topk_ratio` 保持相近的保留比例。
+每种范围均可搭配下方任一 `reblock_layout`。
+
+加载旧工作流时保留已保存的范围。旧值 `target` 对应 `target-video`，`ref+target` 对应
+`joint-video`。如果旧版已将工作流保存为 `joint-video`，要让参考视频保持精算，请手动切换到 `target-video`。
+
+默认的 `reblock_layout=q_reuse_k` 只为 K 建树，Q 复用 K 的排列。
+`independent` 和 `independent-max` 都为 Q 和 K 分别建树。选择 `independent-max` 时，
+Kitchen 在 INT8 质心打分和原生 Top-K 选块之间执行 `diag_max`。对含有共同原始位置的块对，
+取同一位置的 Q/K 最高分，减去 K 中心化在该 Q 块上产生的偏移量，再减 12（以 log2 为单位），
+与质心分数取较大值，原地写回 FP16 工作区。入选的块可能改变，Top-K 预算保持不变。
+若预算取整后已覆盖全部视频块，节点会跳过修正。
+v0.2.2 的原生 `diag_max` 使用 `spark-h3-kitchen` 0.2.45 的
+`+spark.h3.<arch>.<cuda>.4` 构建，例如 `0.2.45+spark.h3.sm120.cu130.4`。
+外部 `exact_mask` 接口保留用于数值验证。
+
+使用默认布局时，可点击“试用 independent-max”，保留原有 Top-K 和稀疏范围。与 `q_reuse_k` 相比，
+相同 Top-K 下的保真度提升在 2MP 测试中较常见，0.98MP 仅部分样本受益。
+
+Spark 节点已隐藏 `tail_granularity` 和 `producer_chunk`。加载旧工作流时会移除
+这两项的控件值和连线，保留 `reblock_layout` 和 `sparse_scope` 的有效选择。
+直接调用 Python 仍可传入这两个参数，默认值分别为 `query` 和 `16384`。
+环境变量 `H3_SPARK_PRODUCER_CHUNK` 可覆盖后者。
 
 `dense_backend` 控制 dense 预热、固定 dense 层、短序列和非严格模式回退。
 默认 `inherit` 不强制覆盖，沿用模型或 ComfyUI 当前的注意力后端；也可以选择
@@ -82,6 +109,15 @@ ComfyUI 官方 `comfy-kitchen`。
 当保持 `inherit` 且该参数未连接外部输入时，节点会显示一个不参与序列化的提示按钮：
 “Dense warmup 加速：可使用 dense_backend=kitchen → 一键切换”。点击即可应用 kitchen，
 默认值仍保持 `inherit`。
+
+### 显存不足（OOM）
+
+Spark-H3 运行时如果显存不足，建议试用 [Kijai 在官方 comfy-kitchen 中实现的显存友好型分块 Spark-Attn](https://github.com/Comfy-Org/ComfyUI/pull/17988)。
+在 ComfyUI 0.48.0 及以上版本中，用原生 **Model Sparse Attention** 节点替换 Spark-H3 节点，
+选择 `method = spark-attn`。现有的 `dense_backend` 快捷按钮只影响 Dense 计算。
+
+可以在 Spark 节点说明中查看这条建议。前端识别到 Spark 节点或其稀疏注意力调用栈中的显存 OOM 时，
+也会显示临时提醒，工作流保持不变。
 
 ### KJNodes 低显存节点
 

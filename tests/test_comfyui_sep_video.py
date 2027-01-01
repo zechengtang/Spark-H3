@@ -83,7 +83,7 @@ def test_separate_layout_keeps_static_images_and_audio_outside_roles():
     assert layout.video_start is None
 
 
-@pytest.mark.parametrize("scope", ["joint-video", "sep-video"])
+@pytest.mark.parametrize("scope", ["joint-video", "sep-video", "target-video"])
 def test_no_reference_uses_original_direct_output_path(scope):
     positions = torch.zeros(70, 3)
     positions[6:, 0] = torch.arange(64)
@@ -127,6 +127,77 @@ def test_dispatch_has_shared_budget_two_true_role_means_and_exact_tails(monkeypa
     assert captured["topk_ratio"] == .5
     assert captured["force_local_blocks"] is True
     assert ctrl.backend == "comfy-kitchen-spark-sep"
+
+
+@pytest.mark.parametrize("mode,ratio,count", [("topk_blocks", .8, 1), ("topk_ratio", .6, 2)])
+def test_independent_max_shares_one_budget_and_preserves_both_tails(monkeypatch, mode, ratio, count):
+    import comfyui_reblock_plan
+    from comfyui_nodes import _RunState
+
+    layout = packed(127, 191)  # 3 competing blocks, 126 protected tail tokens.
+    q = torch.zeros(1, layout.sequence_length, 1, 128, dtype=torch.bfloat16)
+    qp = torch.cat((torch.arange(64), torch.arange(127, 255), torch.arange(64, 127),
+                    torch.arange(255, 318))).view(1, 1, -1)
+    kp = qp.clone()
+    kp[..., :192] = qp[..., :192].roll(64, dims=-1)
+    monkeypatch.setattr(comfyui_reblock_plan, "build_comfy_reblock_permutations",
+                        lambda *_: (qp, None, kp, None))
+    captured = {}
+
+    def fake(q, k, v, *, query_anchors, reference_blocks, diag_max=False, **kwargs):
+        captured.update(kwargs, anchors=query_anchors, reference_blocks=reference_blocks, diag_max=diag_max)
+        return q
+
+    ctrl = _RunState.create(10, 0., ratio, reblock_layout="independent-max",
+                            topk_mode=mode, topk_blocks=1).controller
+    install_fake_cuda(monkeypatch, fake)
+    comfy_kitchen_spark_attention(ctrl, q, q, q, layout, 1)
+    assert captured["diag_max"] is True and "exact_mask" not in captured
+    assert round(captured["topk_ratio"] * layout.sparse_blocks) == count
+    assert captured["sink_blocks"] == [3, 6]
+    assert captured["reference_blocks"] == 1 and captured["sink_q"] == [3, 6]
+    assert captured["reweight"] and not captured["force_local_blocks"]
+    assert captured["query_permutation"] is qp and captured["key_permutation"] is kp
+    assert ctrl.counts["independent_max_route_calls"] == 1
+
+    def legacy(q, k, v, *, query_anchors, reference_blocks, exact_mask=None, **kwargs):
+        assert exact_mask is None and "diag_max" not in kwargs
+        if kwargs["topk_ratio"] > .5:
+            assert kwargs["topk_ratio"] == 1.
+        return q
+
+    install_fake_cuda(monkeypatch, legacy)
+    with pytest.raises(RuntimeError, match="diag_max"):
+        comfy_kitchen_spark_attention(ctrl, q, q, q, layout, 1)
+    for name, fraction in (("independent", .5), ("independent-max", 1.), ("independent-max", .9)):
+        other = _RunState.create(10, 0., fraction, reblock_layout=name).controller
+        comfy_kitchen_spark_attention(other, q, q, q, layout, 1)
+        assert not other.counts["independent_max_route_calls"]
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA reblocking and Spark Kitchen")
+def test_cuda_independent_max_with_real_role_plans_and_two_tails():
+    from comfyui_nodes import _RunState
+    cuda = pytest.importorskip("spark_h3_kitchen.backends.cuda")
+    if getattr(cuda._C, "SPARK_DIAG_MAX_ABI", 0) < 1:
+        pytest.skip("requires Spark diagonal Max CUDA wheel")
+
+    layout = packed(2079, 2097, device="cuda")
+    generator = torch.Generator(device="cuda").manual_seed(1211)
+    q, noise, v = [torch.randn(1, layout.sequence_length, 2, 128, device="cuda",
+                              dtype=torch.bfloat16, generator=generator) for _ in range(3)]
+    k = (q + noise).contiguous()
+    outputs = {}
+    for name in ("q_reuse_k", "independent", "independent-max"):
+        ctrl = _RunState.create(10, 0., .25, reblock_layout=name, sparse_scope="sep-video",
+                                topk_mode="topk_blocks", topk_blocks=8).controller
+        result = comfy_kitchen_spark_attention(ctrl, q, k, v, layout, 1)
+        assert result.shape == q.shape and torch.isfinite(result).all()
+        assert ctrl.backend == "comfy-kitchen-spark-sep"
+        assert ctrl.counts["independent_max_route_calls"] == int(name == "independent-max")
+        assert len(ctrl.role_controllers) == 2
+        outputs[name] = result
+    assert not torch.equal(outputs["independent"], outputs["independent-max"])
 
 
 @pytest.mark.parametrize("grain", ["query", "block"])

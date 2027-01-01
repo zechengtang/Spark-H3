@@ -105,10 +105,12 @@ def test_generated_windows_kits_select_their_own_architecture(tmp_path):
         graph = json.loads((kit / "lightx2v_workflow.json").read_text(encoding="utf-8"))
         nodes = {node["id"]: node for node in graph["nodes"]}
         assert nodes[141]["type"] == f"MiniMaxH3SparkAttention{arch.upper()}"
-        assert nodes[141]["properties"]["ver"] == identity["version"]
+        assert nodes[141]["properties"]["ver"] == identity["version"] == "0.2.2"
         assert nodes[124]["widgets_values_named"]["steps"] == 8
         assert nodes[141]["widgets_values_named"]["steps"] == 8
         assert nodes[141]["widgets_values_named"]["warmup_steps"] == 2
+        assert nodes[141]["widgets_values"][-2:] == ["q_reuse_k", "joint-video"]
+        assert {"producer_chunk", "tail_granularity"}.isdisjoint(nodes[141]["widgets_values_named"])
         assert nodes[142]["widgets_values_named"]["lora_name"] == (
             "minimax_h3_fl2v_turbo_8step_v1.0_768p_comfyui_bf16.safetensors"
         )
@@ -118,7 +120,8 @@ def test_generated_windows_kits_select_their_own_architecture(tmp_path):
             nodes[131]["widgets_values_named"]["prompt"].encode("utf-8")
         ).hexdigest() == "6adb0fb223bb81430c4c6261dc6cc5b787d7c8eb2955d44d2d9e9d70da950ea3"
         validate_source = (kit / "validate.ps1").read_text(encoding="utf-8")
-        assert '$KitchenImplementation = "0.2.37"' in validate_source
+        assert '$KitchenImplementation = "0.2.45"' in validate_source
+        assert '[ValidateSet("0.2.45")]' in validate_source
         assert "$supportedComfySeries" in validate_source
         assert "supportedBases" not in validate_source
         assert "comfy-kitchen==" not in validate_source
@@ -126,10 +129,11 @@ def test_generated_windows_kits_select_their_own_architecture(tmp_path):
         assert "$KitchenImplementation" in build_source
         assert "--kitchen-implementation" in build_source
         assert "--kitchen-base" not in build_source
-        assert '"0.2.37"' in build_source
-        assert '"0.2.45"' in build_source
+        assert '$KitchenImplementation = "0.2.45"' in build_source
+        assert '[ValidateSet("all", "0.2.45")]' in build_source
+        assert '"0.2.37"' not in build_source + validate_source
         assert '"0.2.39"' not in build_source
-        assert "cuda_tag).2-" in build_source and "cuda_tag).2-" in validate_source
+        assert "cuda_tag).4-" in build_source and "cuda_tag).4-" in validate_source
         assert '"0.2.40"' not in build_source
         assert "0.38.x-0.40.x/0.42.x-0.48.x" in validate_source
         assert "ExperimentalCudaRuntime" not in validate_source
@@ -155,7 +159,7 @@ def test_generated_windows_kits_select_their_own_architecture(tmp_path):
         accepted_inputs = {argument.arg for argument in patch.args.args} - {"self"}
         env = {**os.environ, "COMFYUI_ROOT": str(kit), "SPARK_WHEEL": str(
             kit / "wheelhouse" /
-            f"spark_h3_kitchen-0.2.37+spark.h3.{arch}.cu130.2-cp312-abi3-win_amd64.whl"
+            f"spark_h3_kitchen-0.2.45+spark.h3.{arch}.cu130.4-cp312-abi3-win_amd64.whl"
         )}
         prompts = subprocess.run(
             [sys.executable, "-c",
@@ -167,7 +171,9 @@ def test_generated_windows_kits_select_their_own_architecture(tmp_path):
         mode_inputs = json.loads(prompts.stdout)
         for tier in ("dense", "fidelity", "speed"):
             assert mode_inputs[tier]["mode"] == tier
-            assert "enabled" not in mode_inputs[tier]
+            assert {"enabled", "tail_granularity", "producer_chunk"}.isdisjoint(mode_inputs[tier])
+            assert mode_inputs[tier]["reblock_layout"] == "q_reuse_k"
+            assert mode_inputs[tier]["sparse_scope"] == "joint-video"
             assert set(mode_inputs[tier]) <= accepted_inputs
         assert mode_inputs["fidelity"]["warmup_steps"] == 2
         default_prompt = subprocess.run(
@@ -206,9 +212,13 @@ def test_generated_windows_kits_select_their_own_architecture(tmp_path):
         configured = subprocess.run(
             [sys.executable, "-c",
              "import json,run_lightx2v_three_variants as b; "
+             "b.BASE_PROMPT['141']['inputs'].update(reblock_layout='independent-max', "
+             "tail_granularity='query', producer_chunk=16384); "
              "p={t['name']:b.formal_prompt(t,'test') for t in b.TIERS}; "
              "print(json.dumps({'steps':[(x['124']['inputs']['steps'],x['141']['inputs']['steps']) for x in p.values()],"
              "'loras':[x['142']['inputs']['lora_name'] for x in p.values()],"
+             "'spark':p['speed']['141']['inputs'],"
+             "'layout':b.protocol('test')['variants']['speed']['reblock_layout'],"
              "'protocol':b.protocol('test')['fixed']}))"],
             cwd=kit,
             env={**env, "SPARK_STEPS": "4", "SPARK_LORA_NAME": "four_step.safetensors"},
@@ -220,6 +230,8 @@ def test_generated_windows_kits_select_their_own_architecture(tmp_path):
         assert settings["loras"] == ["four_step.safetensors"] * 3
         assert settings["protocol"]["steps"] == 4
         assert settings["protocol"]["lora"] == "four_step.safetensors"
+        assert settings["spark"]["reblock_layout"] == settings["layout"] == "independent-max"
+        assert {"tail_granularity", "producer_chunk"}.isdisjoint(settings["spark"])
         planner = kit / "ComfyUI-Spark-H3" / "h3_sparse_attention" / "landmark_v2_fused_node.py"
         planner.write_text(planner.read_text(encoding="utf-8") + "\n# local patch\n", encoding="utf-8")
         check = subprocess.run(
@@ -248,25 +260,34 @@ def test_generated_linux_kit_uses_linux_wheels_and_entrypoints(tmp_path):
         command = [str(kit / script), "--help"] if script.endswith(".sh") else [sys.executable, str(kit / script), "--help"]
         result = subprocess.run(command, capture_output=True, text=True)
         assert result.returncode == 0, result.stderr
+        rejected = subprocess.run(
+            [*command[:-1], "--kitchen-implementation", "0.2.37"], capture_output=True, text=True
+        )
+        assert rejected.returncode == 2 and "invalid choice" in rejected.stderr
         if script.startswith("validate"):
             assert "--experimental-cuda-runtime" not in result.stdout
             assert "--test-torch-cuda" not in result.stdout
             assert "--mode {audit,full}" in result.stdout
-            assert "--kitchen-implementation {0.2.37,0.2.45}" in result.stdout
+            assert "--kitchen-implementation {0.2.45}" in result.stdout
+        else:
+            assert "--kitchen-implementation {all,0.2.45}" in result.stdout
 
     source = "from config import wheel_implementation, EXTENSION_SUFFIX; " \
-             "print(wheel_implementation('spark_h3_kitchen-0.2.37+spark.h3.sm120.cu130.2-cp312-abi3-manylinux_2_17_x86_64.whl')); " \
-             "print(wheel_implementation('spark_h3_kitchen-0.2.45+spark.h3.sm120.cu130.2-cp312-abi3-manylinux_2_17_x86_64.whl')); " \
-             "print(wheel_implementation('spark_h3_kitchen-0.2.37+spark.h3.sm120.cu130.1-cp312-abi3-linux_x86_64.whl')); " \
-             "print(wheel_implementation('spark_h3_kitchen-0.2.39+spark.h3.sm120.cu130.2-cp312-abi3-linux_x86_64.whl')); " \
-             "print(wheel_implementation('spark_h3_kitchen-0.2.37+spark.h3.sm120.cu130.2-cp312-abi3-win_amd64.whl')); " \
-             "print(wheel_implementation('spark_h3_kitchen-0.2.40+spark.h3.sm120.cu130.2-cp312-abi3-manylinux_2_17_x86_64.whl')); " \
+             "print(wheel_implementation('spark_h3_kitchen-0.2.37+spark.h3.sm120.cu130.4-cp312-abi3-manylinux_2_17_x86_64.whl')); " \
+             "print(wheel_implementation('spark_h3_kitchen-0.2.45+spark.h3.sm120.cu130.4-cp312-abi3-manylinux_2_17_x86_64.whl')); " \
+             "print(wheel_implementation('spark_h3_kitchen-0.2.45+spark.h3.sm120.cu130.1-cp312-abi3-linux_x86_64.whl')); " \
+             "print(wheel_implementation('spark_h3_kitchen-0.2.45+spark.h3.sm120.cu130.2-cp312-abi3-linux_x86_64.whl')); " \
+             "print(wheel_implementation('spark_h3_kitchen-0.2.45+spark.h3.sm120.cu130.3-cp312-abi3-linux_x86_64.whl')); " \
+             "print(wheel_implementation('spark_h3_kitchen-0.2.39+spark.h3.sm120.cu130.4-cp312-abi3-linux_x86_64.whl')); " \
+             "print(wheel_implementation('spark_h3_kitchen-0.2.45+spark.h3.sm120.cu130.4-cp312-abi3-win_amd64.whl')); " \
+             "print(wheel_implementation('spark_h3_kitchen-0.2.40+spark.h3.sm120.cu130.4-cp312-abi3-manylinux_2_17_x86_64.whl')); " \
              "print(EXTENSION_SUFFIX)"
     check = subprocess.run([sys.executable, "-c", source], cwd=kit,
                            capture_output=True, text=True)
     assert check.returncode == 0, check.stderr
-    assert check.stdout.splitlines() == ["0.2.37", "0.2.45", "None", "None", "None", "None", ".so"]
-    for version, supported in [("0.41.0", False), ("0.48.1", True), ("0.49.0", False), ("0.50.0", False)]:
+    assert check.stdout.splitlines() == ["None", "0.2.45", *["None"] * 6, ".so"]
+    for version, supported in [("0.38.2", True), ("0.39.2", True), ("0.40.0", True), ("0.41.0", False),
+                               ("0.42.1", True), ("0.48.1", True), ("0.49.0", False), ("0.50.0", False)]:
         (kit / "comfyui_version.py").write_text(f'__version__ = "{version}"\n')
         check = subprocess.run(
             [sys.executable, "-c", "from validate import comfy_identity; from pathlib import Path; comfy_identity(Path('.'))"],
@@ -286,7 +307,7 @@ def test_generated_linux_kit_uses_linux_wheels_and_entrypoints(tmp_path):
     assert extraction.returncode == 0, extraction.stderr
     assert extraction.stdout.strip() == "_C.abi3.so"
     release_wheel = kit / "wheelhouse" / (
-        "spark_h3_kitchen-0.2.37+spark.h3.sm120.cu130.2-cp312-abi3-linux_x86_64.whl"
+        "spark_h3_kitchen-0.2.45+spark.h3.sm120.cu130.4-cp312-abi3-linux_x86_64.whl"
     )
     extension_wheel.rename(release_wheel)
     audit = kit / "results-audit" / "wheel-validation.json"
@@ -320,14 +341,58 @@ def test_generated_linux_kit_uses_linux_wheels_and_entrypoints(tmp_path):
         assert archive.testzip() is None
 
 
-def test_wheel_audit_requires_native_api_and_dual_anchors(monkeypatch):
+def test_kit_accepts_only_one_045_wheel_and_rejects_stale_mixes(tmp_path):
+    kit = tmp_path / "kit"
+    command = [sys.executable, str(GENERATOR), "--architecture", "sm120", "--platform", "linux",
+               "--publisher-id", "test-publisher", "--output", str(kit)]
+    current = tmp_path / "spark_h3_kitchen-0.2.45+spark.h3.sm120.cu130.4-cp312-abi3-linux_x86_64.whl"
+    retired = tmp_path / current.name.replace("0.2.45", "0.2.37")
+    for path in (current, retired):
+        path.write_bytes(b"filename and selection checks only")
+    for args in (["--wheel", str(retired)], ["--wheel", str(current), "--wheel", str(retired)]):
+        result = subprocess.run([*command, *args], capture_output=True, text=True)
+        assert result.returncode != 0
+        assert "0.2.45" in result.stderr
+        assert not kit.exists()
+    subprocess.run([*command, "--wheel", str(current)], capture_output=True, text=True, check=True)
+    assert json.loads((kit / "release.json").read_text())["included_wheels"] == [current.name]
+    assert [p.name for p in (kit / "ComfyUI-Spark-H3/patches").glob("*.patch")] == [
+        "comfy-kitchen-spark-v0.2.45.patch"
+    ]
+    defaults = subprocess.run(
+        [sys.executable, "-c", """
+import build, sys, validate
+from unittest.mock import patch
+for args in ([], ["--kitchen-implementation", "all"], ["--kitchen-implementation", "0.2.45"]):
+    with patch.object(sys, "argv", ["build.py", *args]), patch.object(build, "build", return_value=[]) as call:
+        build.main()
+        assert call.call_args.args[1] == ("0.2.45",)
+with patch.object(sys, "argv", ["validate.py"]), patch.object(validate, "validate") as call:
+    validate.main()
+    assert call.call_args.args[-1] == "0.2.45"
+"""], cwd=kit, capture_output=True, text=True,
+    )
+    assert defaults.returncode == 0, defaults.stderr
+    (kit / "wheelhouse" / retired.name).write_bytes(retired.read_bytes())
+    for script in ("validate_wheels.py", "bundle.py"):
+        result = subprocess.run([sys.executable, script], cwd=kit, capture_output=True, text=True)
+        assert result.returncode != 0
+        assert "expected exactly one" in result.stderr and "0.2.45" in result.stderr
+    result = subprocess.run(
+        [sys.executable, "validate_wheels.py", "--child", str(retired)],
+        cwd=kit, capture_output=True, text=True,
+    )
+    assert result.returncode != 0 and "wheel name" in result.stderr
+
+
+def test_wheel_audit_requires_native_api_dual_anchors_exact_mask_and_diag_max(monkeypatch):
     config = types.ModuleType("config")
     for name, value in {
         "ARCH": "sm120", "CAPABILITY": (12, 0), "CUDA_TAG": "cu130",
-        "ELF_ARCH": "sm_120", "LOCAL_VERSION": "spark.h3.sm120.cu130.2",
+        "ELF_ARCH": "sm_120", "LOCAL_VERSION": "spark.h3.sm120.cu130.4",
         "PLATFORM": "linux-x86_64", "EXTENSION_SUFFIX": ".so",
-        "wheel_implementation": lambda _: "0.2.37",
-        "SUPPORTED_KITCHEN_IMPLEMENTATIONS": ("0.2.37", "0.2.45"),
+        "wheel_implementation": lambda _: "0.2.45",
+        "release_wheel": lambda _: None,
     }.items():
         setattr(config, name, value)
     monkeypatch.setitem(sys.modules, "config", config)
@@ -343,6 +408,12 @@ def test_wheel_audit_requires_native_api_and_dual_anchors(monkeypatch):
     with pytest.raises(RuntimeError, match="SPARK_SEP_VIDEO_ABI"):
         module.require_native_symbols(extension)
     extension.SPARK_SEP_VIDEO_ABI = 1
+    with pytest.raises(RuntimeError, match="SPARK_EXACT_MASK_ABI"):
+        module.require_native_symbols(extension)
+    extension.SPARK_EXACT_MASK_ABI = 1
+    with pytest.raises(RuntimeError, match="SPARK_DIAG_MAX_ABI"):
+        module.require_native_symbols(extension)
+    extension.SPARK_DIAG_MAX_ABI = 1
     assert "spark_attn" in module.require_native_symbols(extension)
     extension.spark_attn = None
     with pytest.raises(RuntimeError, match="spark_attn"):

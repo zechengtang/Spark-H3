@@ -53,11 +53,8 @@ jobs:
         run: |
           gh release view "$BACKEND_RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
             --json assets --jq '.assets[].name' > "$RUNNER_TEMP/backend-assets.txt"
-          for platform in linux-x86_64 windows-x86_64; do
-            for architecture in sm86 sm89 sm120; do
-              grep -E -- "-${platform}-${architecture}-cu130\\.zip$" \
-                "$RUNNER_TEMP/backend-assets.txt"
-            done
+          for target in linux-x86_64-sm120 windows-x86_64-sm86 windows-x86_64-sm120; do
+            grep -E -- "-${target}-cu130\\.zip$" "$RUNNER_TEMP/backend-assets.txt"
           done
 
       - name: Build Registry package
@@ -97,8 +94,11 @@ jobs:
           assert (package / "package_manager.py").is_file()
           assert (package / "kitchen_upgrade.py").is_file()
           assert {path.name for path in (package / "patches").glob("*.patch")} == {
-              "comfy-kitchen-spark-v0.2.36.patch", "comfy-kitchen-spark-v0.2.45.patch",
+              "comfy-kitchen-spark-v0.2.45.patch",
           }
+          assert list((package / "locales").glob("*/nodeDefs.json")) == [
+              package / "locales/zh/nodeDefs.json"
+          ]
           archive = Path(f"dist/registry/ComfyUI-Spark-H3-{version}-registry.zip")
           with zipfile.ZipFile(archive) as bundle:
               assert bundle.testzip() is None

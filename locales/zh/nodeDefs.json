@@ -1,0 +1,190 @@
+{
+  "MiniMaxH3SparkAttentionSM120": {
+    "description": "在 SM120（GeForce RTX 50 系列、RTX PRO 5000/6000 Blackwell） 上为 ComfyUI 原生 MiniMax H3 DiT 启用 Spark-H3 块稀疏注意力。请接在 UNETLoader 之后，将 steps 设为采样器实际调用模型的次数。\n\n显存不足（OOM）？建议使用 Kijai 在 comfy-kitchen 中实现的显存友好型分块 Spark-Attn。",
+    "inputs": {
+      "model": {
+        "tooltip": "将 MiniMax H3 模型接在模型加载节点之后、采样器之前。若使用 KJNodes Low VRAM Attention 或 Chunk FeedForward，请将它们接在本节点之前。"
+      },
+      "mode": {
+        "tooltip": "fidelity（默认）使用 20% Dense 预热，speed 跳过预热。手动修改生效中的预热设置后会切换到 custom。dense 直接返回原模型。双采工作流的高分辨率第二阶段建议使用 speed。"
+      },
+      "steps": {
+        "tooltip": "用于计算预热长度的模型调用次数，通常与采样器的 steps 相同。"
+      },
+      "warmup_mode": {
+        "tooltip": "按比例或模型调用次数设置 Dense 预热长度。应用预设后仍可手动修改。"
+      },
+      "warmup_ratio": {
+        "tooltip": "在 warmup_ratio 模式下，起始阶段使用 Dense 的模型调用比例。speed 预设为 0，fidelity 预设为 0.2。"
+      },
+      "warmup_steps": {
+        "tooltip": "在 warmup_steps 模式下，起始阶段使用 Dense 的模型调用次数。切换预设时保留此值。"
+      },
+      "topk_mode": {
+        "tooltip": "topk_ratio（默认）按视频长度调整选块数量，topk_blocks 使用固定块数。"
+      },
+      "topk_ratio": {
+        "tooltip": "在 topk_ratio 模式下精确计算的候选视频块比例。建议用 0.15 或 0.2 平衡速度与保真度。速度优先可试 0.1，保真度优先可试 0.3。"
+      },
+      "topk_blocks": {
+        "tooltip": "在 topk_blocks 模式下，每个查询块精确计算的候选视频块数。10 秒 768p 样本中，114、228、342 块分别约占 10%、20%、30%。建议先用 228。"
+      },
+      "dense_layers": {
+        "tooltip": "前 N 个 Transformer 层始终使用 Dense Attention。默认值 0 表示不固定任何层。"
+      },
+      "min_tokens": {
+        "tooltip": "序列的 token 数低于此值时使用 Dense，避免短序列上的稀疏计算开销。"
+      },
+      "strict": {
+        "tooltip": "启用时，遇到 Spark 不支持的输入会报错。关闭时会回退到原始注意力计算，并在日志中记录原因。"
+      },
+      "dense_backend": {
+        "tooltip": "用于 Dense 预热、固定 Dense 层和 Dense 回退的后端。inherit 沿用模型或 ComfyUI 的设置，也可指定 kitchen、sage 或 sdpa。"
+      },
+      "reblock_layout": {
+        "tooltip": "q_reuse_k（默认）让 Q 复用 K 的分组。independent 对 Q 和 K 分别分组。independent-max 在独立分组后用原位置匹配的 Q/K 峰值修正块均值分数，需新版 Spark 后端。\n相同 Top-K 下，independent-max 在 2MP 多数测试样本上比 q_reuse_k 更接近 Dense 输出，在 0.98MP 下仅部分样本有提升。"
+      },
+      "sparse_scope": {
+        "tooltip": "joint-video（默认）对参考与目标视频联合分组。sep-video 分别分组、分别计算 Reweight 统计，共享 Top-K 候选池。target-video 仅对目标视频做稀疏计算，涉及参考视频的部分保持精算。Ref2VA 下计算开销较高，不建议常规使用。没有参考视频时，三种范围走相同路径。"
+      }
+    }
+  },
+  "MiniMaxH3SparkAttentionSM89": {
+    "description": "在 SM89（GeForce RTX 40 系列） 上为 ComfyUI 原生 MiniMax H3 DiT 启用 Spark-H3 块稀疏注意力。请接在 UNETLoader 之后，将 steps 设为采样器实际调用模型的次数。\n\n显存不足（OOM）？建议使用 Kijai 在 comfy-kitchen 中实现的显存友好型分块 Spark-Attn。",
+    "inputs": {
+      "model": {
+        "tooltip": "将 MiniMax H3 模型接在模型加载节点之后、采样器之前。若使用 KJNodes Low VRAM Attention 或 Chunk FeedForward，请将它们接在本节点之前。"
+      },
+      "mode": {
+        "tooltip": "fidelity（默认）使用 20% Dense 预热，speed 跳过预热。手动修改生效中的预热设置后会切换到 custom。dense 直接返回原模型。双采工作流的高分辨率第二阶段建议使用 speed。"
+      },
+      "steps": {
+        "tooltip": "用于计算预热长度的模型调用次数，通常与采样器的 steps 相同。"
+      },
+      "warmup_mode": {
+        "tooltip": "按比例或模型调用次数设置 Dense 预热长度。应用预设后仍可手动修改。"
+      },
+      "warmup_ratio": {
+        "tooltip": "在 warmup_ratio 模式下，起始阶段使用 Dense 的模型调用比例。speed 预设为 0，fidelity 预设为 0.2。"
+      },
+      "warmup_steps": {
+        "tooltip": "在 warmup_steps 模式下，起始阶段使用 Dense 的模型调用次数。切换预设时保留此值。"
+      },
+      "topk_mode": {
+        "tooltip": "topk_ratio（默认）按视频长度调整选块数量，topk_blocks 使用固定块数。"
+      },
+      "topk_ratio": {
+        "tooltip": "在 topk_ratio 模式下精确计算的候选视频块比例。建议用 0.15 或 0.2 平衡速度与保真度。速度优先可试 0.1，保真度优先可试 0.3。"
+      },
+      "topk_blocks": {
+        "tooltip": "在 topk_blocks 模式下，每个查询块精确计算的候选视频块数。10 秒 768p 样本中，114、228、342 块分别约占 10%、20%、30%。建议先用 228。"
+      },
+      "dense_layers": {
+        "tooltip": "前 N 个 Transformer 层始终使用 Dense Attention。默认值 0 表示不固定任何层。"
+      },
+      "min_tokens": {
+        "tooltip": "序列的 token 数低于此值时使用 Dense，避免短序列上的稀疏计算开销。"
+      },
+      "strict": {
+        "tooltip": "启用时，遇到 Spark 不支持的输入会报错。关闭时会回退到原始注意力计算，并在日志中记录原因。"
+      },
+      "dense_backend": {
+        "tooltip": "用于 Dense 预热、固定 Dense 层和 Dense 回退的后端。inherit 沿用模型或 ComfyUI 的设置，也可指定 kitchen、sage 或 sdpa。"
+      },
+      "reblock_layout": {
+        "tooltip": "q_reuse_k（默认）让 Q 复用 K 的分组。independent 对 Q 和 K 分别分组。independent-max 在独立分组后用原位置匹配的 Q/K 峰值修正块均值分数，需新版 Spark 后端。\n相同 Top-K 下，independent-max 在 2MP 多数测试样本上比 q_reuse_k 更接近 Dense 输出，在 0.98MP 下仅部分样本有提升。"
+      },
+      "sparse_scope": {
+        "tooltip": "joint-video（默认）对参考与目标视频联合分组。sep-video 分别分组、分别计算 Reweight 统计，共享 Top-K 候选池。target-video 仅对目标视频做稀疏计算，涉及参考视频的部分保持精算。Ref2VA 下计算开销较高，不建议常规使用。没有参考视频时，三种范围走相同路径。"
+      }
+    }
+  },
+  "MiniMaxH3SparkAttentionSM86": {
+    "description": "在 SM86（GeForce RTX 30 系列） 上为 ComfyUI 原生 MiniMax H3 DiT 启用 Spark-H3 块稀疏注意力。请接在 UNETLoader 之后，将 steps 设为采样器实际调用模型的次数。\n\n显存不足（OOM）？建议使用 Kijai 在 comfy-kitchen 中实现的显存友好型分块 Spark-Attn。",
+    "inputs": {
+      "model": {
+        "tooltip": "将 MiniMax H3 模型接在模型加载节点之后、采样器之前。若使用 KJNodes Low VRAM Attention 或 Chunk FeedForward，请将它们接在本节点之前。"
+      },
+      "mode": {
+        "tooltip": "fidelity（默认）使用 20% Dense 预热，speed 跳过预热。手动修改生效中的预热设置后会切换到 custom。dense 直接返回原模型。双采工作流的高分辨率第二阶段建议使用 speed。"
+      },
+      "steps": {
+        "tooltip": "用于计算预热长度的模型调用次数，通常与采样器的 steps 相同。"
+      },
+      "warmup_mode": {
+        "tooltip": "按比例或模型调用次数设置 Dense 预热长度。应用预设后仍可手动修改。"
+      },
+      "warmup_ratio": {
+        "tooltip": "在 warmup_ratio 模式下，起始阶段使用 Dense 的模型调用比例。speed 预设为 0，fidelity 预设为 0.2。"
+      },
+      "warmup_steps": {
+        "tooltip": "在 warmup_steps 模式下，起始阶段使用 Dense 的模型调用次数。切换预设时保留此值。"
+      },
+      "topk_mode": {
+        "tooltip": "topk_ratio（默认）按视频长度调整选块数量，topk_blocks 使用固定块数。"
+      },
+      "topk_ratio": {
+        "tooltip": "在 topk_ratio 模式下精确计算的候选视频块比例。建议用 0.15 或 0.2 平衡速度与保真度。速度优先可试 0.1，保真度优先可试 0.3。"
+      },
+      "topk_blocks": {
+        "tooltip": "在 topk_blocks 模式下，每个查询块精确计算的候选视频块数。10 秒 768p 样本中，114、228、342 块分别约占 10%、20%、30%。建议先用 228。"
+      },
+      "dense_layers": {
+        "tooltip": "前 N 个 Transformer 层始终使用 Dense Attention。默认值 0 表示不固定任何层。"
+      },
+      "min_tokens": {
+        "tooltip": "序列的 token 数低于此值时使用 Dense，避免短序列上的稀疏计算开销。"
+      },
+      "strict": {
+        "tooltip": "启用时，遇到 Spark 不支持的输入会报错。关闭时会回退到原始注意力计算，并在日志中记录原因。"
+      },
+      "dense_backend": {
+        "tooltip": "用于 Dense 预热、固定 Dense 层和 Dense 回退的后端。inherit 沿用模型或 ComfyUI 的设置，也可指定 kitchen、sage 或 sdpa。"
+      },
+      "reblock_layout": {
+        "tooltip": "q_reuse_k（默认）让 Q 复用 K 的分组。independent 对 Q 和 K 分别分组。independent-max 在独立分组后用原位置匹配的 Q/K 峰值修正块均值分数，需新版 Spark 后端。\n相同 Top-K 下，independent-max 在 2MP 多数测试样本上比 q_reuse_k 更接近 Dense 输出，在 0.98MP 下仅部分样本有提升。"
+      },
+      "sparse_scope": {
+        "tooltip": "joint-video（默认）对参考与目标视频联合分组。sep-video 分别分组、分别计算 Reweight 统计，共享 Top-K 候选池。target-video 仅对目标视频做稀疏计算，涉及参考视频的部分保持精算。Ref2VA 下计算开销较高，不建议常规使用。没有参考视频时，三种范围走相同路径。"
+      }
+    }
+  },
+  "MiniMaxH3SolAttentionSM120": {
+    "description": "兼容 ComfyUI 官方 MiniMax H3 Sol-Attn 的节点。使用官方分块处理和 comfy-kitchen 内核，不调用 Spark-H3 后端。",
+    "inputs": {
+      "model": {
+        "tooltip": "将 MiniMax H3 模型接在模型加载节点之后、采样器之前。若使用 KJNodes Low VRAM Attention 或 Chunk FeedForward，请将它们接在本节点之前。"
+      },
+      "mode": {
+        "tooltip": "fidelity（默认）使用 20% Dense 预热，speed 跳过预热。手动修改生效中的预热设置后会切换到 custom。dense 直接返回原模型。双采工作流的高分辨率第二阶段建议使用 speed。"
+      },
+      "steps": {
+        "tooltip": "用于计算预热长度的模型调用次数，通常与采样器的 steps 相同。"
+      },
+      "warmup_mode": {
+        "tooltip": "按比例或模型调用次数设置 Dense 预热长度。应用预设后仍可手动修改。"
+      },
+      "warmup_ratio": {
+        "tooltip": "在 warmup_ratio 模式下，起始阶段使用 Dense 的模型调用比例。speed 预设为 0，fidelity 预设为 0.2。"
+      },
+      "warmup_steps": {
+        "tooltip": "在 warmup_steps 模式下，起始阶段使用 Dense 的模型调用次数。切换预设时保留此值。"
+      },
+      "dense_layers": {
+        "tooltip": "前 N 个 Transformer 层始终使用 Dense Attention。默认值 0 表示不固定任何层。"
+      },
+      "min_tokens": {
+        "tooltip": "序列的 token 数低于此值时使用 Dense，避免短序列上的稀疏计算开销。"
+      },
+      "strict": {
+        "tooltip": "为兼容旧工作流而保留。官方 Sol 实现会忽略此设置。"
+      },
+      "tau": {
+        "tooltip": "传给 ComfyUI 官方 Sol 注意力的阈值，默认为 1.0。"
+      }
+    }
+  },
+  "MiniMaxH3DMADSampler": {
+    "description": "DMAD 4 步重加噪采样器。请选择 simple 调度器，设为 4 步，将 MiniMaxH3SigmaShift 设为 video=12、audio=2。"
+  }
+}

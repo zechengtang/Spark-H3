@@ -135,7 +135,7 @@ def test_comfy_layout_moves_target_video_first_and_roundtrips():
     torch.testing.assert_close(restored, values)
 
 
-@pytest.mark.parametrize("scope", ["joint-video", "sep-video"])
+@pytest.mark.parametrize("scope", ["joint-video", "sep-video", "target-video"])
 @pytest.mark.parametrize("kind, text_len", [("cond", 0), ("ref_img", 0), ("ref_img", 1)])
 def test_only_target_positions_are_transferred_without_reference_video(
     monkeypatch, scope, kind, text_len
@@ -328,14 +328,16 @@ def test_comfy_ref_target_without_reference_is_identical_to_target():
 def test_comfy_scope_options_and_legacy_migration():
     for cls in (MiniMaxH3SparkAttentionSM86, MiniMaxH3SparkAttentionSM89, MiniMaxH3SparkAttentionSM120):
         scope = cls.INPUT_TYPES()["optional"]["sparse_scope"]
-        assert scope[0] == ["joint-video", "sep-video"]
+        assert scope[0] == ["joint-video", "sep-video", "target-video"]
         assert scope[1]["default"] == "joint-video"
         assert not scope[1].get("hidden", False)
         for value in ("joint-video", "sep-video", "target-video", "target", "ref+target"):
             assert cls.VALIDATE_INPUTS(sparse_scope=value) is True
         assert cls.VALIDATE_INPUTS(sparse_scope="invalid") is not True
     assert "sparse_scope" not in MiniMaxH3SolAttentionSM120.INPUT_TYPES()["optional"]
-    for old in ("target-video", "target", "ref+target", "joint-video"):
+    for old in ("target-video", "target"):
+        assert _RunState.create(20, .2, .2, sparse_scope=old).sparse_scope == "target-video"
+    for old in ("ref+target", "joint-video"):
         assert _RunState.create(20, .2, .2, sparse_scope=old).sparse_scope == "joint-video"
     assert _RunState.create(20, .2, .2, sparse_scope="sep-video").sparse_scope == "sep-video"
     with pytest.raises(ValueError, match="sparse_scope"):
@@ -344,15 +346,7 @@ def test_comfy_scope_options_and_legacy_migration():
 
 def test_comfy_producer_chunk_validation():
     optional = MiniMaxH3SparkAttentionSM120.INPUT_TYPES()["optional"]
-    producer_chunk = optional["producer_chunk"]
-    assert producer_chunk[0] == "INT"
-    assert producer_chunk[1] == {
-        "default": 16384,
-        "min": 64,
-        "max": 262144,
-        "step": 64,
-        "tooltip": producer_chunk[1]["tooltip"],
-    }
+    assert "producer_chunk" not in optional
     assert _RunState.create(20, 0.2, 0.2).producer_chunk == 16384
     assert _RunState.create(20, 0.2, 0.2, producer_chunk=8192).producer_chunk == 8192
     with pytest.raises(ValueError, match="producer_chunk"):
@@ -376,6 +370,44 @@ def test_sparse_scope_frontend_compatibility():
         capture_output=True, text=True, timeout=30,
     )
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_comfy_node_translations_cover_only_descriptions_and_tooltips():
+    from comfyui_nodes import NODE_CLASS_MAPPINGS
+
+    locales = Path(__file__).resolve().parents[1] / "locales"
+    path = locales / "zh" / "nodeDefs.json"
+    assert list(locales.glob("*/nodeDefs.json")) == [path]
+    translations = json.loads(path.read_text(encoding="utf-8"))
+    assert translations.keys() == NODE_CLASS_MAPPINGS.keys()
+    for name, cls in NODE_CLASS_MAPPINGS.items():
+        entry = translations[name]
+        assert entry.keys() <= {"description", "inputs"}
+        assert cls.DESCRIPTION.isascii() and not entry["description"].isascii()
+        if "Spark" in name:
+            assert cls.DESCRIPTION.endswith(
+                "GPU out of memory (OOM)? Try Kijai's memory-friendly chunked Spark-Attn in comfy-kitchen."
+            )
+            assert entry["description"].endswith(
+                "显存不足（OOM）？建议使用 Kijai 在 comfy-kitchen 中实现的显存友好型分块 Spark-Attn。"
+            )
+        else:
+            assert "Kijai" not in cls.DESCRIPTION and "Kijai" not in entry["description"]
+        schema = cls.INPUT_TYPES()
+        fields = {**schema["required"], **schema.get("optional", {})}
+        inputs = entry.get("inputs", {})
+        assert fields.keys() == inputs.keys()
+        for field, (_, options) in fields.items():
+            assert options["tooltip"] and options["tooltip"].isascii()
+            assert inputs[field].keys() == {"tooltip"}
+            assert not inputs[field]["tooltip"].isascii()
+        if "Spark" in name:
+            assert "相同 Top-K" in inputs["reblock_layout"]["tooltip"]
+            assert "2MP" in inputs["reblock_layout"]["tooltip"]
+            assert "0.98MP" in inputs["reblock_layout"]["tooltip"]
+            assert "Ref2VA" in inputs["sparse_scope"]["tooltip"]
+            assert "仅部分样本" in inputs["reblock_layout"]["tooltip"]
+            assert "不建议常规使用" in inputs["sparse_scope"]["tooltip"]
 
 
 @pytest.mark.parametrize("retired", [None, "target-video", "joint-video", "target", "ref+target"])
@@ -431,7 +463,8 @@ def test_fl2va_default_matches_target_video(monkeypatch, text_len):
         pytest.fail("FL2VA should move only the target slice of position_ids")
 
     monkeypatch.setattr(layout.position_ids, "to", unexpected_transfer)
-    for kwargs in ({}, {"sparse_scope": "joint-video"}, {"sparse_scope": "sep-video"}):
+    for kwargs in ({}, {"sparse_scope": "joint-video"}, {"sparse_scope": "sep-video"},
+                   {"sparse_scope": "target-video"}):
         state = _RunState.create(8, 0.2, 0.2, **kwargs)
         assert state.sparse_scope == kwargs.get("sparse_scope", "joint-video")
         packed = state.spark_layout(layout, layout.seq_len, device)
@@ -450,10 +483,11 @@ def test_fl2va_default_matches_target_video(monkeypatch, text_len):
     [(0, 2, "text"), (1, 4, "video")],
     [(0, 1, "text"), (2, 4, "video")],
 ])
-def test_joint_video_rejects_invalid_segments(segments):
+@pytest.mark.parametrize("scope", ["joint-video", "sep-video", "target-video"])
+def test_spark_rejects_invalid_segments(segments, scope):
     layout = SimpleNamespace(segments=segments, position_ids=torch.zeros(4, 3))
     with pytest.raises(RuntimeError, match="non-contiguous segment table"):
-        _make_spark_layout(layout, 4, torch.device("cpu"))
+        _make_spark_layout(layout, 4, torch.device("cpu"), scope)
 
 
 def test_ref2va_12fps_480p_layout_matches_validated_diffusers_shape():
@@ -524,7 +558,7 @@ def test_ref2va_mixed_image_video_layout_sparsifies_only_reference_video():
     )
 
 
-@pytest.mark.parametrize("scope", ["joint-video", "sep-video"])
+@pytest.mark.parametrize("scope", ["joint-video", "sep-video", "target-video"])
 def test_spark_layout_reuses_static_layout_but_refreshes_changed_segments(scope):
     state = _RunState.create(4, 0.0, 0.2, sparse_scope=scope)
     device = torch.device("cpu")
@@ -622,7 +656,10 @@ def test_spark_warmup_steps_mode_and_limits():
         ["inherit", "kitchen", "sage", "sdpa"],
         {
             "default": "inherit",
-            "tooltip": "Dense 预热、固定 dense 层和 dense 回退所用的 attention 后端。inherit 不强制覆盖，沿用模型或 ComfyUI 当前设置；kitchen、sage、sdpa 强制使用对应后端。",
+            "tooltip": (
+                "Backend for dense warmup, fixed dense layers and dense fallback. "
+                "inherit keeps the model or ComfyUI setting. Choose kitchen, sage or sdpa to override it."
+            ),
         },
     )
     assert MiniMaxH3SolAttentionSM120.INPUT_TYPES()["required"]["mode"][0] == [
@@ -737,6 +774,14 @@ def test_spark_ablation_modes_are_orthogonal():
         20, 0.2, 0.1, reblock_layout="independent"
     ).controller
     assert independent.config.landmark_tree_v2_layout_reuse == "independent"
+    assert full.config.route_score == independent.config.route_score == "mean"
+    mixed = _RunState.create(20, 0.2, 0.1, reblock_layout="independent-max").controller
+    assert mixed.config.landmark_tree_v2_layout_reuse == "independent"
+    assert mixed.config.route_score == "mean_max"
+    assert mixed.reblock_enabled and mixed.reweight_enabled
+    for mode in ("topk_only", "reweight_only"):
+        with pytest.raises(ValueError, match="requires reblocking"):
+            _RunState.create(20, 0.2, 0.1, mode, reblock_layout="independent-max")
     assert optimized.config.landmark_tree_v2_group_size == (8, 4, 1)
     assert reuse.reblock_reuse_layers == 2
     assert reuse.config.landmark_tree_v2_group_size == 1
@@ -752,7 +797,7 @@ def test_spark_ablation_modes_are_orthogonal():
     assert "global_anchor_dtype" not in MiniMaxH3SparkAttentionSM120.INPUT_TYPES()["optional"]
     assert "global_anchor_dtype" not in MiniMaxH3SolAttentionSM120.INPUT_TYPES()["optional"]
     reblock_layout = MiniMaxH3SparkAttentionSM120.INPUT_TYPES()["optional"]["reblock_layout"]
-    assert reblock_layout[0] == ["q_reuse_k", "independent"]
+    assert reblock_layout[0] == ["q_reuse_k", "independent", "independent-max"]
     assert reblock_layout[1]["default"] == "q_reuse_k"
     assert "reblock_layout" not in MiniMaxH3SolAttentionSM120.INPUT_TYPES()["optional"]
     with pytest.raises(ValueError, match="fused.*disabled"):
@@ -790,7 +835,7 @@ def test_spark_tail_granularity_is_independent():
     assert _RunState.create(20, .2, .1).controller.config.tail_granularity == "query"
     with pytest.raises(ValueError, match="tail_granularity"):
         _RunState.create(20, .2, .1, tail_granularity="invalid")
-    assert "tail_granularity" in MiniMaxH3SparkAttentionSM120.INPUT_TYPES()["optional"]
+    assert "tail_granularity" not in MiniMaxH3SparkAttentionSM120.INPUT_TYPES()["optional"]
 
 
 def test_spark_local_exact_override_validation():

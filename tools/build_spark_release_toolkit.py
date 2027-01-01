@@ -45,6 +45,14 @@ def generate(
         raise ValueError(f"unsupported architecture: {architecture}")
     if platform_tag not in PLATFORMS.values():
         raise ValueError(f"unsupported platform: {platform_tag}")
+    if len(wheels) > 1:
+        raise ValueError("supply at most one spark-h3-kitchen 0.2.45 wheel per kit")
+    for wheel in wheels:
+        if not wheel.is_file():
+            raise FileNotFoundError(wheel)
+        _validate_kernel_wheel(
+            wheel, architecture=architecture, cuda_tag="cu130", platform_tag=platform_tag
+        )
     if output.exists():
         if not force:
             raise FileExistsError(f"output exists: {output}; pass --force to replace it")
@@ -71,13 +79,10 @@ def generate(
     wheelhouse = output / "wheelhouse"
     wheelhouse.mkdir()
     (wheelhouse / "PUT_PLATFORM_WHEELS_HERE.txt").write_text(
-        f"Copy architecture-matched spark-h3-kitchen {platform_tag} wheels here before validation.\n",
+        f"Use one {platform_tag} spark-h3-kitchen 0.2.45+spark.h3.{architecture}.cu130.4 wheel here.\n",
         encoding="utf-8",
     )
     for wheel in wheels:
-        _validate_kernel_wheel(
-            wheel, architecture=architecture, cuda_tag="cu130", platform_tag=platform_tag
-        )
         shutil.copy2(wheel, wheelhouse / wheel.name)
     identity = {
         "architecture": architecture, "capability": CAPABILITIES[architecture],
@@ -105,7 +110,8 @@ def main() -> None:
     parser.add_argument("--publisher-id", required=True)
     parser.add_argument("--platform", choices=tuple(PLATFORMS), default="windows")
     parser.add_argument("--output", type=Path)
-    parser.add_argument("--wheel", type=Path, action="append", default=[])
+    parser.add_argument("--wheel", type=Path, action="append", default=[],
+                        help="one matching spark-h3-kitchen 0.2.45 build .4 wheel")
     parser.add_argument("--force", action="store_true")
     args = parser.parse_args()
     system = args.platform

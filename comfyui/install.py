@@ -30,8 +30,8 @@ else:
     from kitchen_upgrade import protect_kitchen
     from package_manager import install_command
 
-SUPPORTED_KITCHEN_IMPLEMENTATIONS = ("0.2.37", "0.2.45")
-DEFAULT_KITCHEN_IMPLEMENTATION = "0.2.37"
+DEFAULT_KITCHEN_IMPLEMENTATION = "0.2.45"
+SUPPORTED_KITCHEN_IMPLEMENTATIONS = (DEFAULT_KITCHEN_IMPLEMENTATION,)
 SUPPORTED_ARCHITECTURES = {
     (8, 6): "sm86",
     (8, 9): "sm89",
@@ -45,7 +45,7 @@ BACKEND_LOCAL_VERSION_PREFIXES = {
 SUPPORTED_RELEASE_CUDA = {(13, 0)}
 DEFAULT_RELEASE_CUDA_TAG = "cu130"
 PACKAGE_BUILD_IDENTITY = "spark_h3_build.json"
-DEFAULT_BACKEND_RELEASE_TAG = "comfyui-v0.2.1"
+DEFAULT_BACKEND_RELEASE_TAG = "comfyui-v0.2.2"
 RELEASE_API_PREFIX = "https://api.github.com/repos/zechengtang/Spark-H3/releases/tags/"
 
 BACKEND_PROBE = (
@@ -66,7 +66,10 @@ BACKEND_PROBE = (
     "available = getattr(kitchen, 'int8_attention_is_available', None)\n"
     "ok = (all(callable(function) for function in functions) and callable(available) "
     "and getattr(cuda._C, 'SPARK_SEP_VIDEO_ABI', 0) >= 1 "
-    "and {'query_anchors', 'reference_blocks'} <= signature(cuda.spark_attn).parameters.keys() "
+    "and getattr(cuda._C, 'SPARK_EXACT_MASK_ABI', 0) >= 1 "
+    "and getattr(cuda._C, 'SPARK_DIAG_MAX_ABI', 0) >= 1 "
+    "and {'query_anchors', 'reference_blocks', 'exact_mask', 'diag_max'} "
+    "<= signature(cuda.spark_attn).parameters.keys() "
     "and bool(available()) and implementation == sys.argv[1] and local == sys.argv[2])\n"
     "raise SystemExit(0 if ok else 1)\n"
 )
@@ -80,7 +83,7 @@ def _backend_local_version(
     architecture: str,
     cuda_tag: str = DEFAULT_RELEASE_CUDA_TAG,
 ) -> str:
-    return f"{BACKEND_LOCAL_VERSION_PREFIXES[architecture]}.{cuda_tag}.2"
+    return f"{BACKEND_LOCAL_VERSION_PREFIXES[architecture]}.{cuda_tag}.4"
 
 
 def _runtime_platform_tag() -> str:
@@ -100,12 +103,14 @@ def _node_root() -> Path:
     return here.parent if (here.parent / "comfyui_backend.py").is_file() else here
 
 
-# Only the known pre-isolation and pre-dual-anchor builds can be left over
-# after extracting an upgrade ZIP. Never use them for discovery or delete them.
+# Allow known obsolete wheels left behind by an overlay upgrade, including
+# the earlier two-wheel 0.2.2 preview. Never select or delete these files.
 _OLD_WHEEL = re.compile(
+    r"(?:spark_h3_kitchen-0\.2\.37\+spark\.h3\.sm(?:86|89|120)\.cu130\.4|"
+    r"spark_h3_kitchen-0\.2\.(?:37|45)\+spark\.h3\.sm(?:86|89|120)\.cu13\d+\.[23]|"
     r"(?:comfy_kitchen-0\.2\.3[67]\+spark\.h3\.1|"
     r"(?:comfy_kitchen-0\.2\.3[679]|spark_h3_kitchen-0\.2\.3[79])"
-    r"\+spark\.h3\.sm(?:86|89|90|120)\.cu130\.1)-[\w.]+-[\w.]+-[\w.]+\.whl"
+    r"\+spark\.h3\.sm(?:86|89|90|120)\.cu130\.1))-[\w.]+-[\w.]+-[\w.]+\.whl"
 )
 
 
@@ -227,15 +232,8 @@ def _is_legacy_spark_kitchen(version: str | None) -> bool:
 
 
 def _resolve_kitchen_implementation(requested: str | None = None) -> str:
-    """Use the installed host version as a hint unless explicitly overridden."""
+    """The isolated Spark backend is independent of ComfyUI's host package."""
     if requested is None:
-        from packaging.version import InvalidVersion, Version
-
-        try:
-            if Version(_installed_kitchen_version() or "0") >= Version("0.2.45"):
-                return "0.2.45"
-        except InvalidVersion:
-            pass
         return DEFAULT_KITCHEN_IMPLEMENTATION
     if requested not in SUPPORTED_KITCHEN_IMPLEMENTATIONS:
         raise RuntimeError(
@@ -472,7 +470,6 @@ def _matching_release_wheel(
 
 def _install_release_asset(
     url: str, kitchen_implementation: str, architecture: str, cuda_tag: str,
-    fallback: str | None = None,
 ) -> str | None:
     if not urllib.parse.urlparse(url).path.endswith(".zip"):
         _install(url, force=True)
@@ -486,15 +483,11 @@ def _install_release_asset(
         ):
             shutil.copyfileobj(response, destination)
         with zipfile.ZipFile(archive_path) as archive:
-            choices = (kitchen_implementation, fallback) if fallback else (kitchen_implementation,)
-            for implementation in choices:
-                matches = [
-                    name for name in archive.namelist()
-                    if _wheel_matches(Path(name).name, implementation, architecture, cuda_tag)
-                ]
-                if matches:
-                    break
-            else:
+            matches = [
+                name for name in archive.namelist()
+                if _wheel_matches(Path(name).name, kitchen_implementation, architecture, cuda_tag)
+            ]
+            if not matches:
                 return None
             if len(matches) != 1:
                 raise RuntimeError(
@@ -503,7 +496,7 @@ def _install_release_asset(
             wheel = Path(temporary) / Path(matches[0]).name
             wheel.write_bytes(archive.read(matches[0]))
         _install(str(wheel), force=True)
-        return implementation
+        return kitchen_implementation
 
 
 def _install_requirements(root: Path) -> None:
@@ -544,10 +537,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--kitchen-implementation",
         choices=SUPPORTED_KITCHEN_IMPLEMENTATIONS,
-        help=(
-            "select the isolated spark-h3-kitchen implementation "
-            f"(prefer 0.2.45 with comfy-kitchen >=0.2.45, otherwise {DEFAULT_KITCHEN_IMPLEMENTATION})"
-        ),
+        help="isolated spark-h3-kitchen version (0.2.45 only)",
     )
     parser.add_argument(
         "--kitchen-base",
@@ -585,7 +575,7 @@ def _upgrade(args: argparse.Namespace) -> int:
         print(
             "[Spark-H3] WARNING: --kitchen-base is deprecated and ignored; "
             "the official comfy-kitchen package is managed only by ComfyUI. "
-            "Use --kitchen-implementation to select the isolated Spark backend.",
+            f"The isolated Spark backend uses {DEFAULT_KITCHEN_IMPLEMENTATION}.",
             file=sys.stderr,
             flush=True,
         )
@@ -625,20 +615,6 @@ def _upgrade(args: argparse.Namespace) -> int:
         if distribution == "spark-h3-kitchen" and version:
             requested = version.partition("+")[0]
     kitchen_implementation = _resolve_kitchen_implementation(requested)
-    # The host is only a hint. A second automatic run should keep a newer
-    # compatible backend previously installed via --wheel on an older host.
-    if requested is None and not args.source and kitchen_implementation == "0.2.37":
-        try:
-            installed = metadata.version("spark-h3-kitchen")
-        except metadata.PackageNotFoundError:
-            installed = None
-        if installed == f"0.2.45+{_backend_local_version(architecture, cuda_tag)}":
-            kitchen_implementation = "0.2.45"
-    fallback = (
-        DEFAULT_KITCHEN_IMPLEMENTATION
-        if requested is None and kitchen_implementation != DEFAULT_KITCHEN_IMPLEMENTATION
-        else None
-    )
     if requested_wheel:
         candidate_tags = (runtime_cuda_tag, DEFAULT_RELEASE_CUDA_TAG) if newer_cuda else (runtime_cuda_tag,)
         cuda_tag = next(
@@ -693,9 +669,9 @@ def _upgrade(args: argparse.Namespace) -> int:
         ):
             print("[Spark-H3] compatible spark-h3-kitchen backend is already installed.")
         else:
-            kitchen_implementation = _install_backend(
+            _install_backend(
                 args, root, kitchen_implementation, architecture, cuda_tag,
-                requested_wheel, fallback, newer_cuda, transaction,
+                requested_wheel, newer_cuda, transaction,
             )
             _validate_backend(kitchen_implementation, architecture, cuda_tag)
         if legacy:
@@ -708,22 +684,13 @@ def _upgrade(args: argparse.Namespace) -> int:
 def _install_backend(
     args: argparse.Namespace, root: Path, kitchen_implementation: str,
     architecture: str, cuda_tag: str, requested_wheel: str | None,
-    fallback: str | None, newer_cuda: bool, transaction: ExitStack,
-) -> str:
+    newer_cuda: bool, transaction: ExitStack,
+) -> None:
     wheel = requested_wheel
     if wheel is None and not args.source:
         local = _matching_local_wheel(
             root, kitchen_implementation, architecture, cuda_tag
         )
-        if local is None and fallback:
-            local = _matching_local_wheel(root, fallback, architecture, cuda_tag)
-            if (local is not None or args.offline) and _backend_available(
-                fallback, architecture, cuda_tag
-            ):
-                print(f"[Spark-H3] using installed fallback spark-h3-kitchen {fallback}.")
-                return fallback
-            if local is not None:
-                kitchen_implementation = fallback
         wheel = str(local) if local is not None else None
     if wheel is None and args.offline:
         raise RuntimeError("no compatible local Spark-H3 wheel; provide --wheel for --offline")
@@ -742,15 +709,9 @@ def _install_backend(
         transaction.enter_context(protect_kitchen("spark-h3-kitchen"))
         if wheel == requested_wheel or Path(wheel).is_file():
             _install(wheel, force=True)
-            installed = kitchen_implementation
-        else:
-            installed = _install_release_asset(
-                wheel, kitchen_implementation, architecture, cuda_tag, fallback
-            )
-        if installed is not None:
-            if installed == fallback:
-                print(f"[Spark-H3] using fallback spark-h3-kitchen {installed} wheel.")
-            return installed
+            return
+        if _install_release_asset(wheel, kitchen_implementation, architecture, cuda_tag) is not None:
+            return
     if args.no_source_fallback:
         raise RuntimeError("no compatible Spark-H3 kernel wheel is available")
     if newer_cuda and not args.source:
@@ -777,7 +738,6 @@ def _install_backend(
             "https://github.com/Comfy-Org/comfy-kitchen.git",
         ),
     )
-    return kitchen_implementation
 
 
 if __name__ == "__main__":

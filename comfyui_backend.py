@@ -72,8 +72,13 @@ class ComfySparkConfig:
     landmark_tree_v2_group_size: int | tuple[int, ...] = 1
     landmark_tree_v2_layout_reuse: str = "q_from_k"
     rope_sol_key_ridge_epsilon: float = 1e-3
+    route_score: str = "mean"
 
     def __post_init__(self) -> None:
+        if self.route_score not in ("mean", "mean_max"):
+            raise ValueError("route_score must be 'mean' or 'mean_max'")
+        if self.route_score == "mean_max" and self.landmark_tree_v2_layout_reuse != "independent":
+            raise ValueError("mean_max requires independent Q and K layouts")
         if self.topk_mode not in ("topk_ratio", "topk_blocks"):
             raise ValueError("topk_mode must be 'topk_ratio' or 'topk_blocks'")
         if not 0.0 < self.topk_ratio <= 1.0:
@@ -239,7 +244,7 @@ def comfy_kitchen_spark_attention(
     sample = _profile_begin(controller, "sparse_attention")
     topk_ratio = _topk_ratio(controller, layout)
     direct_output = controller.direct_output and layout.video_start is not None
-    sep_kwargs = {}
+    extra = {}
     if layout.role_sizes is not None:
         import inspect
         if "query_anchors" not in inspect.signature(spark_attn).parameters:
@@ -251,7 +256,24 @@ def comfy_kitchen_spark_attention(
             q[:, reference:reference + target].mean(dim=1, dtype=torch.float32),
         )).to(dtype=(torch.bfloat16 if controller.config.global_anchor_dtype == "bfloat16"
                      else torch.float32)).contiguous()
-        sep_kwargs = dict(query_anchors=anchors, reference_blocks=reference // BLOCK_SIZE)
+        extra.update(query_anchors=anchors, reference_blocks=reference // BLOCK_SIZE)
+    if controller.config.route_score == "mean_max":
+        if not controller.reblock_enabled:
+            raise ValueError("independent-max requires reblocking")
+        budget = max(1, round(topk_ratio * sink_first))
+        if budget >= sink_first:
+            topk_ratio = 1.0
+        else:
+            import inspect
+            if "diag_max" not in inspect.signature(spark_attn).parameters:
+                raise RuntimeError(
+                    "independent-max requires spark-h3-kitchen build .4 with native diag_max "
+                    "support. Reinstall the matching backend or choose independent."
+                )
+            # Kitchen applies the diagonal correction in its FP16 score
+            # workspace between INT8 centroid scoring and native Top-K.
+            extra["diag_max"] = True
+            controller.counts["independent_max_route_calls"] += 1
     output = spark_attn(
         q,
         k,
@@ -275,7 +297,7 @@ def comfy_kitchen_spark_attention(
                             else controller.config.force_local_blocks),
         reweight=controller.reweight_enabled,
         video_start=layout.video_start if direct_output else 0,
-        **sep_kwargs,
+        **extra,
     )
     _profile_end(controller, sample)
     controller.backend = ("comfy-kitchen-spark-sep" if layout.role_sizes else "comfy-kitchen-spark-global")

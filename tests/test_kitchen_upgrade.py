@@ -86,7 +86,7 @@ def test_upgrade_order_and_rollback(upgrade, monkeypatch, old_spark, fail):
         assert host or Path(spec).name == "new.whl"
         name = "comfy-kitchen" if host else "spark-h3-kitchen"
         # Simulate a partial package-manager install, including stale metadata.
-        put(site, name, "0.2.36" if host else "0.2.37+spark.h3.sm120.cu130.2")
+        put(site, name, "0.2.36" if host else "0.2.45+spark.h3.sm120.cu130.4")
         event("host-install" if host else "spark-install")
         for info in site.glob(name.replace("-", "_") + "-*.dist-info"):
             if ".1.dist-info" in info.name:
@@ -108,25 +108,71 @@ def test_upgrade_order_and_rollback(upgrade, monkeypatch, old_spark, fail):
         assert installer.main(args) == 0
         assert calls == order
         assert installer._installed_kitchen_version() == "0.2.36"
-        assert (site / "spark_h3_kitchen/__init__.py").read_text().endswith("cu130.2")
+        assert (site / "spark_h3_kitchen/__init__.py").read_text() == "0.2.45+spark.h3.sm120.cu130.4"
     assert (site / "unrelated.py").read_text() == "preserve"
     assert not list(site.glob(".spark-upgrade-*"))
 
 
-@pytest.mark.parametrize("host, backend", [("0.2.37", "0.2.45"), ("0.2.45", "0.2.37")])
-def test_automatic_rerun_keeps_working_backend(upgrade, monkeypatch, host, backend):
+@pytest.mark.parametrize("host", ["0.2.37", "0.2.45"])
+def test_automatic_rerun_keeps_working_backend(upgrade, monkeypatch, host):
     installer, site = upgrade
     put(site, "comfy-kitchen", host)
-    put(site, "spark-h3-kitchen", backend + "+spark.h3.sm120.cu130.2")
+    put(site, "spark-h3-kitchen", "0.2.45+spark.h3.sm120.cu130.4")
     before = state(site)
-    monkeypatch.setattr(installer, "_backend_available", lambda version, *_: version == backend)
+    monkeypatch.setattr(installer, "_backend_available", lambda version, *_: version == "0.2.45")
     monkeypatch.setattr(
         installer, "_matching_local_wheel",
-        lambda _, version, *_args: site.parent / "local.whl" if version == "0.2.37" else None,
+        lambda *_: pytest.fail("no wheel lookup needed with an installed .45 backend"),
     )
     monkeypatch.setattr(installer, "protect_kitchen", lambda name: pytest.fail(name))
     assert installer.main(["--skip-dependencies", "--no-source-fallback"]) == 0
     assert state(site) == before
+
+
+@pytest.mark.parametrize("probe_fails", [False, True])
+@pytest.mark.parametrize("previous, old_build", [
+    ("0.2.37", 1), ("0.2.39", 1), ("0.2.37", 4), ("0.2.45", 2), ("0.2.45", 3),
+])
+def test_upgrade_to_45_preserves_older_official_host(
+    upgrade, monkeypatch, probe_fails, previous, old_build,
+):
+    installer, site = upgrade
+    put(site, "comfy-kitchen", "0.2.37")
+    old = put(site, "spark-h3-kitchen", f"{previous}+spark.h3.sm120.cu130.{old_build}")
+    # Even a working 0.2.37 build with the current ABI should be upgraded.
+    monkeypatch.setattr(
+        installer, "_backend_available", lambda version, *_: version == previous and old_build == 4
+    )
+    before = state(site)
+    new_version = "0.2.45+spark.h3.sm120.cu130.4"
+
+    def install(spec, *, force):
+        assert force and Path(spec).name == "0.2.45.whl"
+        for path in old.iterdir():
+            path.unlink()
+        old.rmdir()
+        put(site, "spark-h3-kitchen", new_version)
+
+    def probe(version, architecture, cuda_tag):
+        assert (version, architecture, cuda_tag) == ("0.2.45", "sm120", "cu130")
+        assert metadata.version("spark-h3-kitchen") == new_version
+        if probe_fails:
+            raise RuntimeError("missing diag_max")
+
+    monkeypatch.setattr(installer, "_install", install)
+    monkeypatch.setattr(installer, "_validate_backend", probe)
+    monkeypatch.setattr(installer, "_matching_local_wheel",
+                        lambda root, version, *_: root / f"{version}.whl")
+    args = ["--skip-dependencies", "--no-source-fallback"]
+    if probe_fails:
+        with pytest.raises(RuntimeError, match="missing diag_max"):
+            installer.main(args)
+        assert state(site) == before
+    else:
+        assert installer.main(args) == 0
+        assert metadata.version("spark-h3-kitchen") == new_version
+    assert metadata.version("comfy-kitchen") == "0.2.37"
+    assert not list(site.glob(".spark-upgrade-*"))
 
 
 def test_no_wheel_preserves_legacy_host(upgrade, monkeypatch):

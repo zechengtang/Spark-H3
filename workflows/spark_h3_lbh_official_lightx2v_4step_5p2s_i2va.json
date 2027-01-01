@@ -2474,20 +2474,20 @@
           "link": null
         },
         {
-          "name": "tail_granularity",
-          "type": "COMBO",
-          "shape": 7,
-          "widget": {
-            "name": "tail_granularity"
-          },
-          "link": null
-        },
-        {
           "name": "reblock_layout",
           "type": "COMBO",
           "shape": 7,
           "widget": {
             "name": "reblock_layout"
+          },
+          "link": null
+        },
+        {
+          "name": "sparse_scope",
+          "type": "COMBO",
+          "shape": 7,
+          "widget": {
+            "name": "sparse_scope"
           },
           "link": null
         }
@@ -2505,7 +2505,7 @@
       "properties": {
         "Node name for S&R": "MiniMaxH3SparkAttentionSM120",
         "cnr_id": "comfyui-spark-h3",
-        "ver": "0.2.1"
+        "ver": "0.2.2"
       },
       "widgets_values": [
         "speed",
@@ -2520,8 +2520,8 @@
         12288,
         true,
         "inherit",
-        "query",
-        "q_reuse_k"
+        "q_reuse_k",
+        "joint-video"
       ],
       "widgets_values_named": {
         "mode": "speed",
@@ -2536,8 +2536,8 @@
         "min_tokens": 12288,
         "strict": true,
         "dense_backend": "inherit",
-        "tail_granularity": "query",
-        "reblock_layout": "q_reuse_k"
+        "reblock_layout": "q_reuse_k",
+        "sparse_scope": "joint-video"
       }
     }
   ],

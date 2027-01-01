@@ -28,12 +28,6 @@ else:
 
 KITCHEN_SOURCE = "https://github.com/Comfy-Org/comfy-kitchen.git"
 KITCHEN_IMPLEMENTATION_TARGETS = {
-    "0.2.37": {
-        "tag": "v0.2.37",
-        "revision": "be003b7c23c5b01328657955b8bc5d3f073d868e",
-        "patch": "comfy-kitchen-spark-v0.2.36.patch",
-        "submodules": ("cutlass", "flash-attention"),
-    },
     "0.2.45": {
         "tag": "v0.2.45",
         "revision": "ad95d1c60679cc449d42258892885935eef7d591",
@@ -41,7 +35,7 @@ KITCHEN_IMPLEMENTATION_TARGETS = {
         "submodules": ("cutlass",),
     },
 }
-DEFAULT_KITCHEN_IMPLEMENTATION = "0.2.37"
+DEFAULT_KITCHEN_IMPLEMENTATION = "0.2.45"
 DEFAULT_ARCHITECTURE = "sm120"
 DEFAULT_CUDA_TAG = "cu130"
 ARCHITECTURES = {
@@ -51,7 +45,7 @@ ARCHITECTURES = {
 }
 MINIMUM_CUDA_TAG = 130
 # Retain the public constant for existing SM120 release automation.
-SPARK_LOCAL_VERSION = "spark.h3.sm120.cu130.2"
+SPARK_LOCAL_VERSION = "spark.h3.sm120.cu130.4"
 CUDA_ARCHS = ARCHITECTURES[DEFAULT_ARCHITECTURE]["cuda_archs"]
 SPARK_DISTRIBUTION = "spark-h3-kitchen"
 SPARK_IMPORT_PACKAGE = "spark_h3_kitchen"
@@ -110,7 +104,7 @@ def _spark_local_version(
 ) -> str:
     _architecture(architecture)
     _validate_cuda_tag(cuda_tag)
-    return f"spark.h3.{architecture}.{cuda_tag}.2"
+    return f"spark.h3.{architecture}.{cuda_tag}.4"
 
 
 def architecture_for_capability(capability: tuple[int, int]) -> str:

@@ -20,6 +20,8 @@ def require_host() -> None:
 
 
 def build(python: Path, implementations: tuple[str, ...]) -> list[Path]:
+    if implementations != SUPPORTED_KITCHEN_IMPLEMENTATIONS:
+        raise ValueError(f"expected one implementation: {SUPPORTED_KITCHEN_IMPLEMENTATIONS[0]}")
     require_host()
     required = ("git", "nvcc", "cl" if PLATFORM == "windows-x86_64" else "g++")
     missing = [name for name in required if shutil.which(name) is None]
@@ -65,7 +67,7 @@ def main() -> None:
     parser.add_argument(
         "--kitchen-implementation",
         choices=("all", *SUPPORTED_KITCHEN_IMPLEMENTATIONS),
-        default="all",
+        default=SUPPORTED_KITCHEN_IMPLEMENTATIONS[0],
     )
     args = parser.parse_args()
     implementations = (

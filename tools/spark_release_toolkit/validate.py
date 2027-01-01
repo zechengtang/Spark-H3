@@ -11,7 +11,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from config import KIT, PLATFORM, SUPPORTED_KITCHEN_IMPLEMENTATIONS, wheel_implementation
+from config import KIT, PLATFORM, SUPPORTED_KITCHEN_IMPLEMENTATIONS, release_wheel
 
 
 SUPPORTED_COMFYUI_SERIES = {
@@ -34,6 +34,8 @@ def comfy_identity(root: Path) -> str:
 def validate(root: Path | None, python: Path, mode: str, results: Path,
              port: int, steps: int, lora_name: str,
              kitchen_implementation: str) -> Path:
+    if kitchen_implementation not in SUPPORTED_KITCHEN_IMPLEMENTATIONS:
+        raise ValueError(f"unsupported spark-h3-kitchen implementation: {kitchen_implementation}")
     host = "windows-x86_64" if sys.platform == "win32" else "linux-x86_64" if sys.platform.startswith("linux") else None
     if host != PLATFORM:
         raise RuntimeError(f"{PLATFORM} kit must be validated on {PLATFORM}; current host is {sys.platform}")
@@ -52,20 +54,12 @@ def validate(root: Path | None, python: Path, mode: str, results: Path,
     if root is None:
         raise ValueError("--comfyui-root is required for full mode")
     comfy_identity(root)
-    wheels = [
-        wheel for wheel in (KIT / "wheelhouse").glob("spark_h3_kitchen-*.whl")
-        if wheel_implementation(wheel.name) == kitchen_implementation
-    ]
-    if len(wheels) != 1:
-        raise RuntimeError(
-            f"expected one {PLATFORM} spark-h3-kitchen wheel for implementation "
-            f"{kitchen_implementation}; found {wheels}"
-        )
+    wheel = release_wheel(KIT / "wheelhouse")
     subprocess.run([str(python), "-c", "import requests, websocket"], check=True)
     for executable in ("ffprobe", "ffmpeg"):
         if shutil.which(executable) is None:
             raise RuntimeError(f"full validation requires {executable}")
-    env = {**os.environ, "COMFYUI_ROOT": str(root), "SPARK_WHEEL": str(wheels[0]),
+    env = {**os.environ, "COMFYUI_ROOT": str(root), "SPARK_WHEEL": str(wheel),
            "SPARK_RESULTS": str(results), "SPARK_TEST_PORT": str(port),
            "SPARK_STEPS": str(steps), "SPARK_LORA_NAME": lora_name}
     subprocess.run([str(python), str(KIT / "run_lightx2v_three_variants.py")], env=env, check=True)
@@ -83,7 +77,7 @@ def main() -> None:
     parser.add_argument(
         "--kitchen-implementation",
         choices=SUPPORTED_KITCHEN_IMPLEMENTATIONS,
-        default="0.2.37",
+        default=SUPPORTED_KITCHEN_IMPLEMENTATIONS[0],
     )
     parser.add_argument("--lora-name", default="minimax_h3_fl2v_turbo_8step_v1.0_768p_comfyui_bf16.safetensors")
     args = parser.parse_args()

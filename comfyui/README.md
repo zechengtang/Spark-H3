@@ -15,11 +15,17 @@ SM86 (GeForce RTX 30 series), SM89 (GeForce RTX 40 series), or SM120 (GeForce RT
 
 ## Installation
 
-[Spark-H3 v0.2.1](https://github.com/zechengtang/Spark-H3/releases/tag/comfyui-v0.2.1)
-supports ComfyUI 0.38.x–0.40.x and 0.42.x–0.48.x. Download the ZIP for your
-operating system and GPU, then follow the [installation guide](standalone/README.md#installation)
-or the [Chinese instructions](INSTALL.zh-CN.md). Run the installer with the
-Python interpreter that starts ComfyUI.
+Spark-H3 v0.2.2 supports ComfyUI 0.38.x–0.40.x and 0.42.x–0.48.x.
+Prebuilt CUDA 13.0 packages cover **Windows SM86, Windows SM120 and Linux SM120**.
+The Registry package contains no wheels. For Linux SM86 or either platform on
+SM89, use a local backend build. See the [installation guide](standalone/README.md#installation)
+or the [Chinese instructions](INSTALL.zh-CN.md).
+
+Run the new `install.py` with ComfyUI's Python for both new installs and upgrades.
+It uses only `spark-h3-kitchen` 0.2.45, build `.4`. Keep the official
+`comfy-kitchen` version required by your ComfyUI release. When upgrading from
+[v0.2.1](https://github.com/zechengtang/Spark-H3/releases/tag/comfyui-v0.2.1),
+remove any command-line override for standalone 0.2.37 or 0.2.39.
 
 ## Models and Workflows
 
@@ -33,8 +39,8 @@ The VAE choice does not change the Spark attention algorithm.
 
 Start with the native workflow in the ZIP's `workflows/` directory. Drag the JSON
 onto the canvas and check the model filenames. The repository examples linked
-below use the SM120 node. For SM86 or SM89, use the matching packaged example
-or replace the Spark node with the one for your GPU.
+below use the SM120 node. For SM86 or SM89, use the corresponding Registry
+example or replace the Spark node with the one for your GPU.
 
 | Example workflow | Duration | Configuration |
 | --- | --- | --- |
@@ -51,6 +57,11 @@ The first three examples use the same three-shot VDN prompt, seed and
 1344×768 resolution (345 frames at 24 FPS).
 
 ## Spark settings
+
+Hints, the `target-video` warning and tooltips follow the ComfyUI interface
+language. They use Simplified Chinese for that locale and English for all
+other locales, including Traditional Chinese. Switching languages keeps saved
+values and connections intact.
 
 All six examples use `topk_mode=topk_ratio` and `reblock_layout=q_reuse_k`.
 The default `topk_ratio=0.2` selects 20% of candidate video blocks. LBH uses
@@ -72,25 +83,48 @@ unlinked controls. In `fidelity`, a non-serialized reminder button offers one-cl
 switching to `speed`, as recommended for the high-resolution second pass of a
 two-pass workflow.
 
-Since v0.2.1, new nodes and API calls that omit `sparse_scope` default to
-`joint-video`. Explicit `target-video` settings are preserved. To enable
-joint sparsity in an older Ref2VA workflow, select `joint-video` and save
-the workflow. See the [sparse attention diagrams](../docs/sparse_scope.en.md)
-for both settings.
+For Ref2VA, choose which video tokens participate in sparse attention with
+`sparse_scope`. New nodes and API calls that omit it default to `joint-video`.
 
-For Ref2VA, `joint-video` places both
-multi-timestep reference-video visual rows and the generated target video in
-one shared sparse domain with joint Reblock, Top-K, and Reweight. Static
-reference images, text, reference audio, and target audio remain exact. With no
-reference-video visual rows, `joint-video` automatically uses the identical
-target-only path. Prefer `topk_ratio` with `joint-video`, because a fixed
-`topk_blocks` budget represents a smaller fraction of the enlarged candidate set.
+| Scope | How Spark handles reference and target video |
+| --- | --- |
+| `joint-video` (default) | Group both videos together for Reblock, Top-K and Reweight. |
+| `sep-video` | Group the videos separately and use each video's Reweight statistics for its queries. Both groups share one Top-K candidate pool. |
+| `target-video` | **Higher compute cost in Ref2VA. Not recommended for routine use.** Apply sparse attention only within the target video. All interactions involving the reference video stay exact and use no Top-K budget. |
 
-`producer_chunk` optionally controls how many tokens the Spark Q/K/V producer
-handles per chunk. It defaults to `16384` and must be a positive multiple of
-64. Smaller values may reduce temporary producer memory at the cost of more
-chunk calls. Keep the default unless profiling shows a benefit. This is a
-Python-side runtime setting and does not require rebuilding the wheel.
+Static reference images, text and audio remain exact. Without a multi-frame
+video reference, all three scopes use the same target-only path. When the
+reference adds candidate blocks, use `topk_ratio` to keep a consistent
+selection rate. Each scope supports all three `reblock_layout` settings.
+
+Loading a workflow preserves its saved scope. The old aliases `target` and
+`ref+target` map to `target-video` and `joint-video`, respectively. If a previous
+version saved your workflow as `joint-video`, select `target-video` manually to
+keep the reference video exact.
+
+By default, `reblock_layout=q_reuse_k` builds one tree for K and reuses
+its ordering for Q. Both `independent` and `independent-max` build separate
+Q and K trees. With `independent-max`, Kitchen runs `diag_max` between
+INT8 centroid scoring and native Top-K selection. For blocks that share
+original token positions, it takes the strongest same-position Q/K score,
+subtracts the Q block's K-centering offset and 12 log2 units, then keeps
+the larger of this value and the centroid score in the FP16 workspace.
+This can change which blocks are selected at the same budget. If the rounded
+budget covers all video blocks, the node skips the correction.
+Native `diag_max` in v0.2.2 uses `spark-h3-kitchen` 0.2.45 with the
+`+spark.h3.<arch>.<cuda>.4` suffix, such as `0.2.45+spark.h3.sm120.cu130.4`.
+The external `exact_mask` API remains available for numerical checks.
+
+With the default layout selected, click
+**0.98 / 2 MP · Try independent-max for higher fidelity** to compare
+layouts at the same Top-K and scope. In our tests, this brought outputs
+closer to Dense than `q_reuse_k` for most 2MP pairs and some 0.98MP pairs.
+
+The Spark node now hides `tail_granularity` and `producer_chunk`. Loading an
+older workflow removes their saved values and links while preserving valid
+`reblock_layout` and `sparse_scope` selections. Direct Python calls still
+accept both parameters, which default to `query` and `16384` respectively.
+`H3_SPARK_PRODUCER_CHUNK` can override the latter default.
 
 `dense_backend` controls dense warmup steps, permanently dense layers, short-sequence
 execution, and non-strict fallback calls. Keep the default `inherit` to follow
@@ -106,6 +140,17 @@ Kitchen Attention override—continues unchanged, but Spark-H3 does not select i
 While the unlinked setting remains `inherit`, the node shows a non-serialized
 button announcing that Kitchen INT8 is available for dense stages. Clicking it
 switches `dense_backend` to `kitchen`; the default remains `inherit`.
+
+### GPU out of memory (OOM)
+
+If Spark-H3 runs out of GPU memory, try [Kijai's memory-friendly chunked Spark-Attn](https://github.com/Comfy-Org/ComfyUI/pull/17988)
+in the official `comfy-kitchen`. In ComfyUI 0.48.0 or later, replace the Spark-H3
+node with **Model Sparse Attention** and set `method = spark-attn`.
+The `dense_backend` shortcut only changes dense attention.
+
+The Spark node description includes this tip. ComfyUI also shows a temporary
+notice when it reports a GPU OOM in the Spark node or its sparse attention call
+stack. The workflow stays unchanged.
 
 ### KJNodes low-VRAM patches
 

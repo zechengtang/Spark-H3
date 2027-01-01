@@ -8,22 +8,34 @@ backend is already installed or available locally, the installer looks up the
 pinned GitHub Release and extracts the matching `spark-h3-kitchen` wheel.
 ComfyUI keeps its own `comfy-kitchen` installation.
 
-Registry version `0.2.1` targets [`comfyui-v0.2.1`](https://github.com/zechengtang/Spark-H3/releases/tag/comfyui-v0.2.1).
-It supports ComfyUI 0.38.x–0.40.x and 0.42.x–0.48.x. The Registry package
+The v0.2.2 Registry build targets `comfyui-v0.2.2`. It supports ComfyUI
+0.38.x–0.40.x and 0.42.x–0.48.x. The Registry package
 requires Python 3.12 or newer. The [metadata template](../comfyui/standalone/pyproject.toml.in)
 contains the node description, including the historical v0.1.3 Linux benchmarks.
 
-For current source builds, prepare fresh `.2` backend wheels for 0.2.37
-and 0.2.45. The v0.2.1 release predates the dual-anchor ABI. Use a new
-release tag for compatible archives before publishing a new node version.
+For v0.2.2, each platform ZIP must contain one `spark-h3-kitchen` wheel,
+version `0.2.45+spark.h3.<arch>.cu130.4`. This applies even when the host
+uses an older official `comfy-kitchen`. Build `.4` adds `SPARK_DIAG_MAX_ABI`
+for native `independent-max` routing and keeps `exact_mask` for reference checks.
+The [v0.2.1 archives](https://github.com/zechengtang/Spark-H3/releases/tag/comfyui-v0.2.1)
+contain older wheels and cannot supply the v0.2.2 backend.
+
+| Platform | GPU | GitHub Release asset |
+| --- | --- | --- |
+| Windows x86_64 | SM86 | `ComfyUI-Spark-H3-0.2.2-windows-x86_64-sm86-cu130.zip` |
+| Windows x86_64 | SM120 | `ComfyUI-Spark-H3-0.2.2-windows-x86_64-sm120-cu130.zip` |
+| Linux x86_64 | SM120 | `ComfyUI-Spark-H3-0.2.2-linux-x86_64-sm120-cu130.zip` |
+
+The Registry package includes node definitions for SM86, SM89 and SM120.
+Linux SM86 and both SM89 platforms require a local backend build.
 
 ## Build a local preview
 
-Run this from the repository root to inspect a local development build.
+Run this from the repository root to inspect a local build.
 This example checks packaging only and does not publish a release.
 
 ```bash
-VERSION=0.2.2.dev3
+VERSION=0.2.2
 python tools/build_comfyui_package.py \
   --registry \
   --version "$VERSION" \
@@ -39,8 +51,8 @@ under `dist/registry/` before preparing a new version.
 - `ComfyUI-Spark-H3/pyproject.toml` contains the node ID, version, publisher
   and ComfyUI compatibility range.
 - `ComfyUI-Spark-H3/spark_h3_build.json` records `backend_release_tag`.
-  For this preview it should read `comfyui-v0.2.2.dev3`.
-- `ComfyUI-Spark-H3-0.2.2.dev3-registry.zip` contains the package files at its
+  For this preview it should read `comfyui-v0.2.2`.
+- `ComfyUI-Spark-H3-0.2.2-registry.zip` contains the package files at its
   root, with 15 workflows and no bundled wheels.
 
 ## Publish a new version
@@ -49,10 +61,11 @@ under `dist/registry/` before preparing a new version.
 the next submission. A pending review or a withdrawn release does not make
 the version available for reuse.
 
-1. Build a local preview with the new version. Verify that its GitHub Release
-   has all six `cu130` platform archives for `linux-x86_64` and `windows-x86_64`,
-   each with `sm86`, `sm89` and `sm120`. See the [build and validation guide](build_test_toolkit.md)
-   for the asset naming convention.
+1. Build a local preview with the new version. For v0.2.2, verify the three
+   `cu130` archives listed above on the matching GitHub Release. Check each
+   ZIP's `spark_h3_build.json` against the single 0.2.45 wheel in `wheelhouse/`,
+   including the architecture, platform and SHA-256 digest. Confirm that the
+   publication workflow checks the same three targets.
 2. Configure the repository secret `REGISTRY_ACCESS_TOKEN` with a publishing
    API key for `zechengtang`.
 3. Run [Publish Comfy Registry package](../.github/workflows/publish-comfy-registry.yml)

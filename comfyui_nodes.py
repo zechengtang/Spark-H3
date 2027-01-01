@@ -49,7 +49,10 @@ _DENSE_ATTENTION_FUNCTIONS = {
 }
 _SPARK_MODES = ("fidelity", "speed", "custom", "dense")
 _DEFAULT_SPARSE_SCOPE = "joint-video"
-_SPARSE_SCOPES = (_DEFAULT_SPARSE_SCOPE, "sep-video")
+_SPARSE_SCOPES = (_DEFAULT_SPARSE_SCOPE, "sep-video", "target-video")
+_SPARK_OOM_TIP = (
+    "\n\nGPU out of memory (OOM)? Try Kijai's memory-friendly chunked Spark-Attn in comfy-kitchen."
+)
 
 
 def _comfy_spark_attn_kwargs(factory):
@@ -58,8 +61,10 @@ def _comfy_spark_attn_kwargs(factory):
 
 
 def _normalize_sparse_scope(value):
-    # Retired target-only workflows migrate to the joint-video behavior.
-    return _DEFAULT_SPARSE_SCOPE if value in ("target-video", "target", "ref+target") else value
+    # Preserve the scope explicitly saved by older workflow/API clients.
+    if value == "target":
+        return "target-video"
+    return "joint-video" if value == "ref+target" else value
 
 
 class _Unsupported(RuntimeError):
@@ -303,16 +308,19 @@ def _dense_grid_order(
     return positions, grid, order, is_dense
 
 
-def _make_ref_target_spark_layout(
-    layout, sequence_length: int, device: torch.device, *, separate: bool = False
+def _make_spark_layout(
+    layout, sequence_length: int, device: torch.device, sparse_scope=_DEFAULT_SPARSE_SCOPE
 ) -> ComfyPackedLayout:
-    """Pack reference-video and target-video rows into Spark's sparse prefix.
+    """Pack the selected visual rows into Spark's sparse prefix.
 
     ComfyUI historically labels both static-image and video-reference visual
     spans as ``ref_img``. A static image has one temporal coordinate, whereas
     a useful video reference has multiple temporal coordinates. Keep the
-    former exact and only add the latter to Spark's sparse visual prefix.
+    former exact and only add the latter for joint-video and sep-video.
     """
+    sparse_scope = _normalize_sparse_scope(sparse_scope)
+    if sparse_scope not in _SPARSE_SCOPES:
+        raise ValueError(f"sparse_scope must be one of {_SPARSE_SCOPES}")
     segments = tuple(getattr(layout, "segments", ()))
     if not segments:
         raise _Incompatible("minimax_h3_layout does not publish a segment table")
@@ -334,6 +342,10 @@ def _make_ref_target_spark_layout(
     target_segments = [segment for segment in normalized if segment[2] == "video"]
     if len(target_segments) != 1:
         raise _Incompatible("minimax_h3_layout does not contain exactly one target video segment")
+    if sparse_scope == "target-video":
+        # Multi-frame references also stay in the exact suffix in this mode.
+        return _make_target_spark_layout(layout, sequence_length, device)
+    separate = sparse_scope == "sep-video"
     position_ids = getattr(layout, "position_ids", None)
     if not torch.is_tensor(position_ids) or position_ids.shape != (sequence_length, 3):
         raise _Incompatible("minimax_h3_layout.position_ids has an unexpected shape")
@@ -410,17 +422,6 @@ def _role_grid(position_ids, indices):
     return grid if dense and canonical else (1, 1, indices.numel())
 
 
-def _make_spark_layout(
-    layout, sequence_length: int, device: torch.device, sparse_scope=_DEFAULT_SPARSE_SCOPE
-) -> ComfyPackedLayout:
-    sparse_scope = _normalize_sparse_scope(sparse_scope)
-    if sparse_scope not in _SPARSE_SCOPES:
-        raise ValueError(f"sparse_scope must be one of {_SPARSE_SCOPES}")
-    return _make_ref_target_spark_layout(
-        layout, sequence_length, device, separate=sparse_scope == "sep-video"
-    )
-
-
 def _layout_ref(layout) -> Callable[[], object | None]:
     try:
         return weakref.ref(layout)
@@ -494,11 +495,14 @@ class _RunState:
             "q_reuse_k": "q_from_k",
             "q_from_k": "q_from_k",
             "independent": "independent",
+            "independent-max": "independent",
         }.get(reblock_layout)
         if layout_reuse is None:
             raise ValueError(
-                "reblock_layout must be 'q_reuse_k' or 'independent'"
+                "reblock_layout must be 'q_reuse_k', 'independent' or 'independent-max'"
             )
+        if reblock_layout == "independent-max" and ablation_mode in ("topk_only", "reweight_only"):
+            raise ValueError("independent-max requires reblocking")
         # ComfyUI's steps and the Diffusers installer's num_denoise_steps both
         # count actual model evaluations, so warmup uses this value directly.
         common = dict(
@@ -510,6 +514,7 @@ class _RunState:
             tail_granularity=tail_granularity,
             landmark_tree_v2_midpoint_direction_mode=midpoint_direction_mode,
             landmark_tree_v2_layout_reuse=layout_reuse,
+            route_score="mean_max" if reblock_layout == "independent-max" else "mean",
         )
         if ablation_mode == "full":
             config = ComfySparkConfig(**common)
@@ -1097,76 +1102,95 @@ class MiniMaxH3SparkAttentionSM120:
     def INPUT_TYPES(cls):
         return {
             "required": {
-                "model": ("MODEL", {"tooltip": "接入 MiniMax H3 模型：连接在模型加载节点之后、采样器之前。若使用 KJNodes Low VRAM Attention / Chunk FeedForward，请把它们连接在 Spark 之前。"}),
+                "model": ("MODEL", {"tooltip": (
+                    "Connect the MiniMax H3 model after the model loader and before the sampler. "
+                    "Place KJNodes Low VRAM Attention and Chunk FeedForward before this node."
+                )}),
                 "mode": (
                     list(_SPARK_MODES),
                     {"default": "fidelity",
-                     "tooltip": "fidelity（默认）填入 20% dense 预热；speed 填入 0%；手动调整有效 warmup 参数后显示 custom；dense 完全旁路 Spark。双采工作流的高分辨率二阶段建议使用 speed。"},
+                     "tooltip": (
+                         "fidelity (default) starts with 20% dense warmup. speed skips warmup. "
+                         "Editing the active warmup setting selects custom. dense bypasses the patch. "
+                         "Try speed on the high-resolution second pass."
+                     )},
                 ),
                 "steps": (
                     "INT",
                     {"default": 20, "min": 1, "max": 200, "step": 1,
-                     "tooltip": "本次采样的模型调用次数，通常与采样器 steps 相同；用于计算预热阶段。"},
+                     "tooltip": "Number of model evaluations used to calculate warmup. Usually matches the sampler's steps."},
                 ),
                 "warmup_mode": (["warmup_ratio", "warmup_steps"],
                                 {"default": "warmup_ratio",
-                                 "tooltip": "Dense 预热长度的表示法。mode 只会快捷填入这里和对应数值；之后仍可手动修改。"}),
+                                 "tooltip": "Set dense warmup by ratio or by evaluation count. You can edit the preset values."}),
                 "warmup_ratio": (
                     "FLOAT",
                     {"default": 0.2, "min": 0.0, "max": 1.0, "step": 0.01,
-                     "tooltip": "开始时保持 dense 的采样调用比例。speed 预设填入 0，fidelity 预设填入 0.2；仅在 warmup_mode=warmup_ratio 时生效。"},
+                     "tooltip": "Fraction of initial evaluations kept dense in warmup_ratio mode. speed sets 0 and fidelity sets 0.2."},
                 ),
                 "warmup_steps": (
                     "INT",
                     {"default": 4, "min": 0, "max": 200, "step": 1,
-                     "tooltip": "开始时保持 dense 的模型调用次数；仅在 warmup_mode=warmup_steps 时生效。mode 预设不会删除这个高级设置。"},
+                     "tooltip": "Number of initial dense evaluations in warmup_steps mode. Presets keep this value."},
                 ),
                 "topk_mode": (["topk_ratio", "topk_blocks"],
                               {"default": "topk_ratio",
-                               "tooltip": "选择 Top-K 预算表示法：默认 topk_ratio 使用随视频长度变化的比例；topk_blocks 使用固定块数。"}),
+                               "tooltip": "Use topk_ratio (default) to scale the budget with video length, or topk_blocks for a fixed count."}),
                 "topk_ratio": (
                     "FLOAT",
                     {"default": 0.2, "min": 0.01, "max": 1.0, "step": 0.01,
-                     "tooltip": "精确计算的候选视频块比例：0.1≈10%（速度最快），0.3≈30%（保真度最好），建议 0.15 或 0.2 取得均衡；仅在 topk_mode=topk_ratio 时生效。"},
+                     "tooltip": (
+                         "Fraction of video blocks computed exactly in topk_ratio mode. "
+                         "Try 0.15 or 0.2 for a balance of speed and fidelity, 0.1 for speed or 0.3 for fidelity."
+                     )},
                 ),
                 "topk_blocks": (
                     "INT",
                     {"default": 228, "min": 1, "max": 262144, "step": 1,
-                     "tooltip": "每个 query 块精确计算的候选视频块数。10 秒 768p 样本中 114≈10%、228≈20%、342≈30%；10% 通常最快，30% 保真度较高，建议先用 228。仅在 topk_mode=topk_blocks 时生效。"},
+                     "tooltip": (
+                         "Video blocks computed exactly per query block in topk_blocks mode. "
+                         "For a 10-second 768p sample, 114, 228 and 342 are about 10%, 20% and 30%. Try 228 first."
+                     )},
                 ),
                 "dense_layers": (
                     "INT",
                     {"default": 0, "min": 0, "max": 50, "step": 1,
-                     "tooltip": "始终使用 dense attention 的前 N 个 Transformer 层；默认 0 表示不固定任何层。"},
+                     "tooltip": "Always use dense attention in the first N Transformer layers. The default is 0."},
                 ),
                 "min_tokens": (
                     "INT",
                     {"default": 12288, "min": 256, "max": 262144, "step": 256,
-                     "tooltip": "序列 token 数低于该值时保持 dense；用于避免短序列上稀疏计算反而增加开销。"},
+                     "tooltip": "Keep shorter sequences dense below this token count to avoid sparse attention overhead."},
                 ),
                 "strict": ("BOOLEAN", {"default": True,
-                                       "tooltip": "启用时，Spark 不兼容的输入会报错；关闭时对不兼容输入回退原始 attention，并在日志记录原因。"}),
+                                       "tooltip": "Raise an error for unsupported Spark inputs. When off, fall back to the original attention and log the reason."}),
             },
             "optional": {
                 "dense_backend": (
                     ["inherit", "kitchen", "sage", "sdpa"],
                     {"default": "inherit",
-                     "tooltip": "Dense 预热、固定 dense 层和 dense 回退所用的 attention 后端。inherit 不强制覆盖，沿用模型或 ComfyUI 当前设置；kitchen、sage、sdpa 强制使用对应后端。"},
+                     "tooltip": (
+                         "Backend for dense warmup, fixed dense layers and dense fallback. "
+                         "inherit keeps the model or ComfyUI setting. Choose kitchen, sage or sdpa to override it."
+                     )},
                 ),
-                "tail_granularity": (["query", "block"],
-                                     {"default": "query",
-                                      "tooltip": "近似分支的 Q 粒度：query（默认）对应 sol-engine Sol，只下采样 K/V、保留逐条真实 Q；block 对应 ComfyUI Sol，Q 和 K/V 都按块下采样，同一 Q 块共享近似结果。精确分支仍使用真实 Q。"}),
-                "reblock_layout": (["q_reuse_k", "independent"],
-                                   {"default": "q_reuse_k",
-                                    "tooltip": "reblock 布局：q_reuse_k 只构造 K 侧布局并让 Q 复用，减少 M2、树构建和索引开销；independent 分别构造 Q/K 布局，用于兼容旧结果。"}),
-                "producer_chunk": (
-                    "INT",
-                    {"default": _PRODUCER_CHUNK, "min": 64, "max": 262144, "step": 64,
-                     "tooltip": "Spark Q/K/V producer 每次处理的 token 数。默认 16384；较小值可能降低临时显存，但会增加分块调用开销。必须是 64 的正整数倍。"},
+                "reblock_layout": (
+                    ["q_reuse_k", "independent", "independent-max"],
+                    {"default": "q_reuse_k",
+                     "tooltip": (
+                         "q_reuse_k (default) reuses K groups for Q. independent groups Q and K separately. "
+                         "independent-max also corrects block means with same-position Q/K peaks and requires an updated Spark backend.\n"
+                         "At the same Top-K, independent-max came closer to Dense than q_reuse_k on most 2 MP test pairs and some 0.98 MP pairs."
+                     )},
                 ),
                 "sparse_scope": (
                     list(_SPARSE_SCOPES),
-                    {"default": _DEFAULT_SPARSE_SCOPE, "tooltip": "joint-video：联合 Reblock/Reweight；sep-video：参考与目标视频分别 Reblock，共享 Top-K 候选池，按 query role 使用两套 Reweight 统计。两侧尾 tokens 保持 exact。"},
+                    {"default": _DEFAULT_SPARSE_SCOPE, "tooltip": (
+                        "joint-video (default) groups reference and target video together. "
+                        "sep-video uses separate groups and Reweight statistics with a shared Top-K pool. "
+                        "target-video keeps reference interactions exact. It is slow for Ref2VA and is not recommended for routine use. "
+                        "All three scopes use the same path without reference video."
+                    )},
                 ),
             },
         }
@@ -1182,6 +1206,7 @@ class MiniMaxH3SparkAttentionSM120:
         "architecture. Connect it after UNETLoader and set steps to the "
         "sampler's model-evaluation count. KJNodes Low VRAM Attention and "
         "Chunk FeedForward must precede this node in the MODEL chain."
+        + _SPARK_OOM_TIP
     )
 
     def patch(
@@ -1301,7 +1326,7 @@ class MiniMaxH3SparkAttentionSM120:
             state.controller.config.global_anchor_dtype,
             str(tail_granularity),
             state.controller.config.landmark_tree_v2_midpoint_direction_mode,
-            state.controller.config.landmark_tree_v2_layout_reuse,
+            str(reblock_layout),
             (f"{int(topk_blocks)} blocks" if topk_mode == "topk_blocks"
              else f"{100.0 * float(topk_ratio):.0f}%"),
             (f"{state.warmup_evaluations} steps" if warmup_mode == "warmup_steps"
@@ -1324,13 +1349,13 @@ class MiniMaxH3SolAttentionSM120(MiniMaxH3SparkAttentionSM120):
         required.pop("topk_ratio")
         required.pop("topk_blocks")
         inputs["optional"].pop("sparse_scope")
-        inputs["optional"].pop("producer_chunk")
         inputs["optional"].pop("dense_backend")
-        inputs["optional"].pop("tail_granularity")
         inputs["optional"].pop("reblock_layout")
+        required["strict"][1]["tooltip"] = "Kept for workflow compatibility. The official Sol patch ignores this setting."
         required["tau"] = (
             "FLOAT",
-            {"default": 1.0, "min": 0.0, "max": 4.0, "step": 0.05},
+            {"default": 1.0, "min": 0.0, "max": 4.0, "step": 0.05,
+             "tooltip": "Threshold passed to ComfyUI's official Sol attention patch. The default is 1.0."},
         )
         return inputs
 
@@ -1408,6 +1433,7 @@ class MiniMaxH3SparkAttentionSM89(MiniMaxH3SparkAttentionSM120):
         "Spark-H3 CUDA kernel compiled for GeForce RTX 40-series GPUs "
         "(SM89). Connect it after "
         "UNETLoader and set steps to the sampler's model-evaluation count."
+        + _SPARK_OOM_TIP
     )
 
 
@@ -1421,6 +1447,7 @@ class MiniMaxH3SparkAttentionSM86(MiniMaxH3SparkAttentionSM120):
         "Spark-H3 CUDA kernel compiled for GeForce RTX 30-series GPUs "
         "(SM86). Connect it after "
         "UNETLoader and set steps to the sampler's model-evaluation count."
+        + _SPARK_OOM_TIP
     )
 
 

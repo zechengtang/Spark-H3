@@ -24,7 +24,10 @@ from pathlib import Path
 import requests
 import websocket
 
-from config import ARCH, CAPABILITY, ELF_ARCH, NODE, ACTIVATION, RESULTS, WHEEL, PORT as CONFIG_PORT, STEPS, LORA_NAME, PLATFORM, EXTENSION_SUFFIX
+from config import (
+    ARCH, CAPABILITY, ELF_ARCH, NODE, ACTIVATION, RESULTS, WHEEL, PORT as CONFIG_PORT,
+    STEPS, LORA_NAME, PLATFORM, EXTENSION_SUFFIX, LOCAL_VERSION, wheel_implementation,
+)
 
 
 KIT = Path(__file__).resolve().parent
@@ -43,10 +46,10 @@ SAMPLER_NODE = "125"
 SAVE_NODE = "92"
 if SOURCE_WHEEL is None:
     raise RuntimeError("SPARK_WHEEL is missing; start this runner through validate.py")
-_VERSION_MATCH = re.search(r"spark_h3_kitchen-(.+?)-cp\d+", SOURCE_WHEEL.name)
-if _VERSION_MATCH is None:
-    raise RuntimeError(f"cannot parse spark-h3-kitchen version from {SOURCE_WHEEL.name}")
-EXPECTED_BACKEND = _VERSION_MATCH.group(1)
+_IMPLEMENTATION = wheel_implementation(SOURCE_WHEEL.name)
+if _IMPLEMENTATION is None:
+    raise RuntimeError(f"unsupported spark-h3-kitchen wheel for this kit: {SOURCE_WHEEL.name}")
+EXPECTED_BACKEND = f"{_IMPLEMENTATION}+{LOCAL_VERSION}"
 FIDELITY_WARMUP_STEPS = min(STEPS - 1, math.ceil(STEPS * 0.2))
 TIERS = (
     {"name": "dense", "mode": "dense", "warmup_steps": 0, "warmup_evaluations": 1},
@@ -152,10 +155,10 @@ def formal_prompt(tier: dict, run_token: str) -> dict:
         min_tokens=12288,
         strict=True,
         dense_backend="inherit",
-        tail_granularity="query",
-        reblock_layout="q_reuse_k",
     )
-    prompt["141"]["inputs"].pop("enabled", None)
+    # Keep the template's layout and scope, including an explicit independent-max.
+    for old_input in ("enabled", "tail_granularity", "producer_chunk"):
+        prompt["141"]["inputs"].pop(old_input, None)
     prompt[SAVE_NODE]["inputs"]["filename_prefix"] = (
         f"{ARCH}_lightx2v_three_variants/{run_token}_{tier['name']}"
     )
@@ -604,8 +607,8 @@ def protocol(run_token: str) -> dict:
         "topk_ratio": 0.20,
         "dense_layers": 0,
         "min_tokens": 12288,
-        "tail_granularity": "query",
-        "reblock_layout": "q_reuse_k",
+        "reblock_layout": BASE_PROMPT["141"]["inputs"].get("reblock_layout", "q_reuse_k"),
+        "sparse_scope": BASE_PROMPT["141"]["inputs"].get("sparse_scope", "joint-video"),
     }
     return {
         "status": "running",

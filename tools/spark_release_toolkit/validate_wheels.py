@@ -18,7 +18,7 @@ from pathlib import Path
 
 from config import (
     ARCH, CAPABILITY, CUDA_TAG, ELF_ARCH, LOCAL_VERSION, PLATFORM,
-    EXTENSION_SUFFIX, SUPPORTED_KITCHEN_IMPLEMENTATIONS, wheel_implementation,
+    EXTENSION_SUFFIX, release_wheel, wheel_implementation,
 )
 
 
@@ -50,10 +50,43 @@ def require_native_symbols(extension) -> list[str]:
         raise RuntimeError(f"wheel lacks required native Spark APIs: {', '.join(missing)}")
     if getattr(extension, "SPARK_SEP_VIDEO_ABI", 0) < 1:
         raise RuntimeError("wheel lacks the native SPARK_SEP_VIDEO_ABI marker")
+    if getattr(extension, "SPARK_EXACT_MASK_ABI", 0) < 1:
+        raise RuntimeError("wheel lacks the native SPARK_EXACT_MASK_ABI marker")
+    if getattr(extension, "SPARK_DIAG_MAX_ABI", 0) < 1:
+        raise RuntimeError("wheel lacks the native SPARK_DIAG_MAX_ABI marker")
     return list(required)
 
 
+def check_diag_max(spark_attn, identity) -> None:
+    """Require a genuine Top-1 route change and check it against an explicit mask."""
+    import torch
+
+    q = torch.zeros((1, 256, 2, 128), device=identity.device, dtype=torch.bfloat16)
+    k, v = torch.zeros_like(q), torch.zeros_like(q)
+    # Rolling K by one block puts the winning mean (original block 1) at
+    # index 0. The opposite peaks in original block 0 cancel in the centroid
+    # but each gives a diagonal score of 256 * log2(e)/sqrt(128) - 12.
+    q[..., 0] = 1
+    k[:, 64:128, :, 0] = 2
+    for row, sign in ((0, 1), (1, -1)):
+        q[:, row, :, 1] = k[:, row, :, 1] = 16 * sign
+        v[:, row, :, 0] = sign
+    kwargs = dict(video_tokens=256, topk_ratio=0.25, force_local_blocks=False,
+                  query_permutation=identity, key_permutation=identity.roll(-64, -1))
+    mean = spark_attn(q, k, v, **kwargs)
+    corrected = spark_attn(q, k, v, diag_max=True, **kwargs)
+    mask = torch.ones((1, 2, 4, 1), device=q.device, dtype=torch.int32)
+    mask[:, :, 0] = 1 << 3
+    expected = spark_attn(q, k, v, exact_mask=mask, **kwargs)
+    if (not torch.isfinite(corrected).all() or torch.equal(mean, corrected)
+            or not torch.equal(corrected, expected)):
+        raise RuntimeError("invalid or ignored native Spark diag_max")
+
+
 def child(wheel: Path) -> None:
+    implementation = wheel_implementation(wheel.name)
+    if implementation is None:
+        raise RuntimeError(f"wrong {PLATFORM} {ARCH}/{CUDA_TAG} wheel name: {wheel.name}")
     # A loaded .pyd remains memory-mapped until this child process exits on
     # Windows, so TemporaryDirectory cannot remove it from inside the child.
     directory = tempfile.mkdtemp(prefix=f"spark-h3-{ARCH}-wheel-")
@@ -72,13 +105,17 @@ def child(wheel: Path) -> None:
         if len(versions) != 1:
             raise RuntimeError(f"could not identify wheel version: {versions}")
         version = versions[0]
-        if version != f"{wheel_implementation(wheel.name)}+{LOCAL_VERSION}":
+        if version != f"{implementation}+{LOCAL_VERSION}":
             raise RuntimeError(f"wrong backend identity: {version}")
         if Path(cuda._C.__file__).resolve() != extension.resolve():
             raise RuntimeError("wheel audit imported a different CUDA extension")
         native_symbols = require_native_symbols(cuda._C)
         if not {"query_anchors", "reference_blocks"} <= inspect.signature(spark_attn).parameters.keys():
             raise RuntimeError("Spark attention lacks query_anchors support")
+        if "exact_mask" not in inspect.signature(spark_attn).parameters:
+            raise RuntimeError("Spark attention lacks exact_mask support")
+        if "diag_max" not in inspect.signature(spark_attn).parameters:
+            raise RuntimeError("Spark attention lacks diag_max support")
         if torch.version.cuda != "13.0" or torch.cuda.get_device_capability() != CAPABILITY:
             raise RuntimeError(
                 f"expected CUDA 13.0 / {ARCH}, found {torch.version.cuda} / {torch.cuda.get_device_capability()}"
@@ -104,6 +141,18 @@ def child(wheel: Path) -> None:
         anchors = torch.stack([part.float().mean(dim=1) for part in q.chunk(2, dim=1)])
         separated = spark_attn(q, k, v, video_tokens=256, topk_ratio=0.5,
                                query_anchors=anchors, reference_blocks=2)
+        # At a fixed 50% budget, changing only the two exact K blocks must
+        # affect attention. A wrapper that ignores exact_mask would pass a
+        # shape-only or repeatability check.
+        identity = torch.arange(256, device=q.device, dtype=torch.int32).expand(1, 2, 256).contiguous()
+
+        def masked(bits):
+            mask = torch.full((1, 2, 4, 1), bits, device=q.device, dtype=torch.int32)
+            return spark_attn(q, k, v, video_tokens=256, topk_ratio=0.5,
+                              query_permutation=identity, key_permutation=identity,
+                              query_inverse=identity, force_local_blocks=False, exact_mask=mask)
+
+        left, right = masked(0b0011), masked(0b1100)
         torch.cuda.synchronize()
         if first.shape != q.shape or first.dtype != torch.bfloat16:
             raise RuntimeError(f"unexpected output: {first.shape} {first.dtype}")
@@ -111,6 +160,10 @@ def child(wheel: Path) -> None:
             raise RuntimeError("native output is non-finite or non-deterministic")
         if separated.shape != q.shape or separated.dtype != q.dtype or not torch.isfinite(separated).all():
             raise RuntimeError("invalid Spark query_anchors output")
+        if any(x.shape != q.shape or x.dtype != q.dtype or not torch.isfinite(x).all()
+               for x in (left, right)) or torch.equal(left, right):
+            raise RuntimeError("invalid or ignored Spark exact_mask")
+        check_diag_max(spark_attn, identity)
         print(json.dumps({
             "version": version,
             "module": kitchen.__file__,
@@ -121,6 +174,8 @@ def child(wheel: Path) -> None:
             "repeat_bitwise": True,
             "kitchen_int8_attention": True,
             "query_anchors": True,
+            "exact_mask": True,
+            "diag_max": True,
             "native_symbols": native_symbols,
         }))
     finally:
@@ -137,52 +192,31 @@ def main() -> None:
         child(args.child.resolve())
         return
 
-    wheels = sorted(args.wheelhouse.resolve().glob("spark_h3_kitchen-*.whl"))
-    expected_implementations = set(SUPPORTED_KITCHEN_IMPLEMENTATIONS)
-    if not 1 <= len(wheels) <= len(expected_implementations):
-        raise RuntimeError(
-            f"expected one or two wheels for {sorted(expected_implementations)} "
-            f"in {args.wheelhouse}, found {wheels}"
+    wheel = release_wheel(args.wheelhouse.resolve())
+    with tempfile.TemporaryDirectory(prefix=f"spark-h3-{ARCH}-cuobjdump-") as directory:
+        extension = extract_extension(wheel, Path(directory))
+        dump = subprocess.check_output(
+            ["cuobjdump", "--list-elf", str(extension)],
+            text=True, encoding="utf-8", errors="replace", stderr=subprocess.STDOUT,
         )
-    results = []
-    found_implementations = set()
-    for wheel in wheels:
-        implementation = wheel_implementation(wheel.name)
-        if implementation is None:
-            raise RuntimeError(f"wrong {PLATFORM} {ARCH}/{CUDA_TAG} wheel name: {wheel.name}")
-        found_implementations.add(implementation)
-        with tempfile.TemporaryDirectory(prefix=f"spark-h3-{ARCH}-cuobjdump-") as directory:
-            extension = extract_extension(wheel, Path(directory))
-            dump = subprocess.check_output(
-                ["cuobjdump", "--list-elf", str(extension)],
-                text=True, encoding="utf-8", errors="replace", stderr=subprocess.STDOUT,
-            )
-        architectures = sorted(set(re.findall(r"sm_\d+", dump)))
-        if architectures != [ELF_ARCH]:
-            raise RuntimeError(f"{wheel.name}: expected only {ELF_ARCH}, found {architectures}")
-        raw = subprocess.check_output(
-            [sys.executable, str(Path(__file__).resolve()), "--child", str(wheel)],
-            text=True, encoding="utf-8", errors="replace",
-        )
-        smoke = json.loads(raw.strip().splitlines()[-1])
-        results.append({
-            "wheel": str(wheel),
-            "sha256": sha256(wheel),
-            "architectures": architectures,
-            "cubin_count": sum("ELF file" in line for line in dump.splitlines()),
-            "smoke": smoke,
-        })
-        print(f"PASS {wheel.name} sha256={results[-1]['sha256']}")
-    if (
-        len(found_implementations) != len(wheels)
-        or not found_implementations <= expected_implementations
-    ):
-        raise RuntimeError(
-            "duplicate or unsupported spark-h3-kitchen implementations: "
-            f"{found_implementations}"
-        )
+    architectures = sorted(set(re.findall(r"sm_\d+", dump)))
+    if architectures != [ELF_ARCH]:
+        raise RuntimeError(f"{wheel.name}: expected only {ELF_ARCH}, found {architectures}")
+    raw = subprocess.check_output(
+        [sys.executable, str(Path(__file__).resolve()), "--child", str(wheel)],
+        text=True, encoding="utf-8", errors="replace",
+    )
+    smoke = json.loads(raw.strip().splitlines()[-1])
+    result = {
+        "wheel": str(wheel),
+        "sha256": sha256(wheel),
+        "architectures": architectures,
+        "cubin_count": sum("ELF file" in line for line in dump.splitlines()),
+        "smoke": smoke,
+    }
+    print(f"PASS {wheel.name} sha256={result['sha256']}")
     report = {"valid": True, "architecture": ARCH, "cuda_tag": CUDA_TAG,
-              "platform": PLATFORM, "wheels": results}
+              "platform": PLATFORM, "wheels": [result]}
     args.report.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     print(f"REPORT {args.report.resolve()}")
 
