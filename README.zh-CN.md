@@ -116,7 +116,7 @@ with install_h3_spark_attn(
 | NVIDIA 显卡 | Windows x86_64 | Linux x86_64 |
 |---|---|---|
 | RTX 30 系列（SM86） | [下载 ZIP](https://github.com/zechengtang/Spark-H3/releases/download/comfyui-v0.2.2/ComfyUI-Spark-H3-0.2.2-windows-x86_64-sm86-cu130.zip) | 本地编译 |
-| RTX 40 系列（SM89） | 本地编译 | 本地编译 |
+| RTX 40 系列（SM89） | [下载 ZIP](https://github.com/zechengtang/Spark-H3/releases/download/comfyui-v0.2.2/ComfyUI-Spark-H3-0.2.2-windows-x86_64-sm89-cu130.zip) | 本地编译 |
 | RTX 50 系列、RTX PRO 5000/6000 Blackwell（SM120） | [下载 ZIP](https://github.com/zechengtang/Spark-H3/releases/download/comfyui-v0.2.2/ComfyUI-Spark-H3-0.2.2-windows-x86_64-sm120-cu130.zip) | [下载 ZIP](https://github.com/zechengtang/Spark-H3/releases/download/comfyui-v0.2.2/ComfyUI-Spark-H3-0.2.2-linux-x86_64-sm120-cu130.zip) |
 
 独立后端 `spark-h3-kitchen 0.2.45` 与官方 `comfy-kitchen` 并存。升级时，若安装命令通过 `--kitchen-implementation` 指定了旧版本，请移除该参数及其值。

@@ -121,7 +121,7 @@ Choose the [Spark-H3 v0.2.2](https://github.com/zechengtang/Spark-H3/releases/ta
 | NVIDIA GPU | Windows x86_64 | Linux x86_64 |
 |---|---|---|
 | RTX 30 series (SM86) | [Download ZIP](https://github.com/zechengtang/Spark-H3/releases/download/comfyui-v0.2.2/ComfyUI-Spark-H3-0.2.2-windows-x86_64-sm86-cu130.zip) | Build locally |
-| RTX 40 series (SM89) | Build locally | Build locally |
+| RTX 40 series (SM89) | [Download ZIP](https://github.com/zechengtang/Spark-H3/releases/download/comfyui-v0.2.2/ComfyUI-Spark-H3-0.2.2-windows-x86_64-sm89-cu130.zip) | Build locally |
 | RTX 50 series, RTX PRO 5000/6000 Blackwell (SM120) | [Download ZIP](https://github.com/zechengtang/Spark-H3/releases/download/comfyui-v0.2.2/ComfyUI-Spark-H3-0.2.2-windows-x86_64-sm120-cu130.zip) | [Download ZIP](https://github.com/zechengtang/Spark-H3/releases/download/comfyui-v0.2.2/ComfyUI-Spark-H3-0.2.2-linux-x86_64-sm120-cu130.zip) |
 
 The isolated `spark-h3-kitchen 0.2.45` backend runs alongside the official `comfy-kitchen`. If your install command pins an older version with `--kitchen-implementation`, remove the flag and its value before upgrading.
