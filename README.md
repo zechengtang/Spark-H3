@@ -31,7 +31,7 @@
 </div>
 
 > [!IMPORTANT]
-> **🎉 Spark-H3 v0.2.2 Released!** (January 1, 2027)
+> **🎉 Happy New Year! Spark-H3 v0.2.2 Released!** (January 1, 2027)
 >
 > Introducing **Independent + Max**, a new layout offering a better speed–fidelity trade-off for longer, higher-resolution videos. We recommend trying `reblock_layout=independent-max` at **0.98 MP and 2 MP**.
 >
