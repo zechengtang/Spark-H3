@@ -15,10 +15,11 @@ SM86 (GeForce RTX 30 series), SM89 (GeForce RTX 40 series), or SM120 (GeForce RT
 
 ## Installation
 
-Spark-H3 v0.2.2 supports ComfyUI 0.38.x–0.40.x and 0.42.x–0.48.x.
-Prebuilt CUDA 13.0 packages cover **Windows SM86, Windows SM120 and Linux SM120**.
-The Registry package contains no wheels. For Linux SM86 or either platform on
-SM89, use a local backend build. See the [installation guide](standalone/README.md#installation)
+Spark-H3 v0.2.2 supports ComfyUI 0.38.x–0.50.x.
+Prebuilt CUDA 13.0 packages are available for **SM86, SM89 and SM120 on Windows**
+and **SM120 on Linux**.
+The Registry package contains no wheels. On Linux, build the backend locally for
+SM86 or SM89. See the [installation guide](standalone/README.md#installation)
 or the [Chinese instructions](INSTALL.zh-CN.md).
 
 Run the new `install.py` with ComfyUI's Python for both new installs and upgrades.

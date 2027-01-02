@@ -109,7 +109,7 @@ with install_h3_spark_attn(
 
 ## 🧩 ComfyUI 安装
 
-独立节点适用于原生支持 MiniMax-H3 的 ComfyUI **0.38.x–0.40.x** 和 **0.42.x–0.50.x**。请先安装 ComfyUI 并准备模型权重。预编译包要求 CPython 3.12+、PyTorch（CUDA 13.0+）和支持 BF16 的 NVIDIA 显卡。
+独立节点适用于原生支持 MiniMax-H3 的 ComfyUI **0.38.x–0.50.x**。请先安装 ComfyUI 并准备模型权重。预编译包要求 CPython 3.12+、PyTorch（CUDA 13.0+）和支持 BF16 的 NVIDIA 显卡。
 
 按显卡和系统选择 [Spark-H3 v0.2.2](https://github.com/zechengtang/Spark-H3/releases/tag/comfyui-v0.2.2) 安装包。
 

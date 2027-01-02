@@ -14,10 +14,7 @@ from pathlib import Path
 from config import KIT, PLATFORM, SUPPORTED_KITCHEN_IMPLEMENTATIONS, release_wheel
 
 
-SUPPORTED_COMFYUI_SERIES = {
-    "0.38", "0.39", "0.40", "0.42", "0.43", "0.44", "0.45", "0.46",
-    "0.47", "0.48",
-}
+SUPPORTED_COMFYUI_SERIES = {f"0.{minor}" for minor in range(38, 51)}
 
 
 def comfy_identity(root: Path) -> str:

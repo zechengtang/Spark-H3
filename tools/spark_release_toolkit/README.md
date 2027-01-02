@@ -59,7 +59,7 @@ four blocks at a 25% budget. Native `diag_max` must change the mean-route
 output and match the explicit reference mask's output exactly. Builds `.3`
 and earlier lack native `diag_max`. The validation workflow still defaults
 to `q_reuse_k` and `joint-video`. The `full` runner accepts ComfyUI
-0.38.x–0.40.x and 0.42.x–0.48.x.
+0.38.x–0.50.x.
 Wheel-only `audit` skips the ComfyUI version check. On Windows, supply
 `-ComfyUIRoot` even in `audit` mode.
 

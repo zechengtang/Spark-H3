@@ -114,7 +114,7 @@ with install_h3_spark_attn(
 
 ## 🧩 ComfyUI Installation
 
-The standalone nodes require native MiniMax-H3 support in ComfyUI **0.38.x–0.40.x** or **0.42.x–0.50.x**. Install ComfyUI and the model weights first. Prebuilt wheels require CPython 3.12+, PyTorch with CUDA 13.0+, and an NVIDIA GPU with BF16 support.
+The standalone nodes require native MiniMax-H3 support in ComfyUI **0.38.x–0.50.x**. Install ComfyUI and the model weights first. Prebuilt wheels require CPython 3.12+, PyTorch with CUDA 13.0+, and an NVIDIA GPU with BF16 support.
 
 Choose the [Spark-H3 v0.2.2](https://github.com/zechengtang/Spark-H3/releases/tag/comfyui-v0.2.2) package for your GPU and operating system.
 

@@ -40,7 +40,7 @@ python tools/build_spark_release_toolkit.py \
 编译时还核对 PyTorch 识别的 CUDA Toolkit 与 `PATH` 中的 `nvcc`，
 并固定使用 13.0 工具链。`nvidia-smi` 显示的驱动支持上限可以高于 13.0。
 
-工具包 `full` 模式读取 `comfyui_version.py`，接受 0.38.x–0.40.x 和 0.42.x–0.48.x。
+工具包 `full` 模式读取 `comfyui_version.py`，接受 0.38.x–0.50.x。
 `audit` 模式只核验 wheel。0.2.2 工具包只接受独立的 `spark-h3-kitchen` 0.2.45，
 构建后缀为 `.4`。宿主继续使用 ComfyUI 自带的 `comfy-kitchen`。
 审计会检查双锚点、`exact_mask` 和原生

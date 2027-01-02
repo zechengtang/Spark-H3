@@ -62,7 +62,7 @@ community LoRAs.
 - Spark-H3's Diffusers integration implements dedicated backends for NVIDIA
   **SM80**, **SM86**, **SM89**, and **SM120** GPUs.
 - The [standalone ComfyUI nodes](#comfyui) ship with prebuilt CUDA 13.0
-  wheels for **SM86**, **SM89**, and **SM120** on Linux and Windows x86_64.
+  wheels for **SM86**, **SM89**, and **SM120** on Windows x86_64 and **SM120** on Linux x86_64.
 - Thanks to ComfyUI's optimized MiniMax-H3 execution stack, Spark-H3 reaches
   up to **3.15× DiT speedup** for 14.4-second, 1344×768 generation using the
   20% attention-density Speed profile.
@@ -309,9 +309,9 @@ details, see the [Spark-H3 documentation](h3_sparse_attention/README.md).
 
 ## ComfyUI
 
-[Download Spark-H3 v0.2.1](https://github.com/zechengtang/Spark-H3/releases/tag/comfyui-v0.2.1)
-for ComfyUI **0.38.x–0.40.x** or **0.42.x–0.48.x**. Select the CUDA 13.0 ZIP
-for your platform (Linux or Windows x86_64) and GPU (SM86, SM89, or SM120).
+[Download Spark-H3 v0.2.2](https://github.com/zechengtang/Spark-H3/releases/tag/comfyui-v0.2.2)
+for ComfyUI **0.38.x–0.50.x**. Choose the CUDA 13.0 ZIP for your platform and GPU.
+On Linux, build the backend locally for SM86 or SM89.
 The standalone nodes use an isolated `spark-h3-kitchen` backend alongside
 ComfyUI's official `comfy-kitchen`.
 

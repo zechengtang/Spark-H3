@@ -10,7 +10,7 @@
 | GeForce RTX 40 系 | `MiniMax H3 Spark Attention (SM89)` |
 | GeForce RTX 50 系及 RTX PRO 5000/6000 Blackwell | `MiniMax H3 Spark Attention (SM120)` |
 
-v0.2.2 预编译包覆盖 Windows SM86、Windows SM120 和 Linux SM120，各包仅显示本架构的 Spark 节点。Registry 包包含三种节点，不内置 wheel。Linux SM86 和两平台的 SM89 用户需自行构建后端。
+Spark-H3 v0.2.2 支持 ComfyUI 0.38.x–0.50.x。Windows 提供 SM86、SM89 和 SM120 预编译包，Linux 提供 SM120 预编译包。各包仅显示本架构的 Spark 节点。Registry 包包含三种节点，不内置 wheel。Linux 下的 SM86 和 SM89 需自行构建后端。
 
 节点最前面的 `mode` 按 `fidelity`、`speed`、`custom`、`dense` 排列。它取代 `enabled`，但不会取代 `warmup_mode`、`warmup_ratio` 和 `warmup_steps`：选择 fidelity/speed 时自动填入推荐 warmup 值；手动修改当前生效的 warmup 参数使其不再符合预设时，mode 自动变为 custom。切换到 dense 只旁路 Spark，不会清空 warmup 配置。`topk_mode` 仍显示在 Top-K 参数上方，并只读取当前模式使用的 Top-K 数值框。
 

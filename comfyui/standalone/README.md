@@ -10,10 +10,10 @@ For published benchmarks see the
 
 ## Supported configuration
 
-- ComfyUI 0.38.x-0.40.x or 0.42.x-0.48.x with native MiniMax-H3 support
-- Windows x86_64 on SM86 (GeForce RTX 30 series) or SM120 (GeForce RTX 50 series and RTX PRO 5000/6000 Blackwell), or Linux x86_64 on SM120
+- ComfyUI 0.38.x–0.50.x with native MiniMax-H3 support
+- Prebuilt wheels for Windows x86_64 on SM86, SM89 and SM120, and for Linux x86_64 on SM120
 - CPython 3.12+ for the prebuilt wheels, PyTorch CUDA 13.0+ and CUDA BF16 support
-- Linux SM86 and both platforms on SM89 (GeForce RTX 40 series) require a local backend build.
+- On Linux, SM86 and SM89 require a local backend build.
 
 The isolated `spark-h3-kitchen` package runs alongside ComfyUI's official
 `comfy-kitchen` dependency.
@@ -49,6 +49,7 @@ The archive names identify the operating system, GPU architecture and CUDA versi
 | GPU | CUDA toolkit | Release archive |
 | --- | --- | --- |
 | SM86 (GeForce RTX 30 series) | 13.0 | `ComfyUI-Spark-H3-0.2.2-windows-x86_64-sm86-cu130.zip` |
+| SM89 (GeForce RTX 40 series) | 13.0 | `ComfyUI-Spark-H3-0.2.2-windows-x86_64-sm89-cu130.zip` |
 | SM120 (GeForce RTX 50 series / RTX PRO 5000/6000 Blackwell) | 13.0 | `ComfyUI-Spark-H3-0.2.2-windows-x86_64-sm120-cu130.zip` |
 | SM120 (GeForce RTX 50 series / RTX PRO 5000/6000 Blackwell) | 13.0 | `ComfyUI-Spark-H3-0.2.2-linux-x86_64-sm120-cu130.zip` |
 
@@ -95,7 +96,8 @@ The backup excludes unrelated dependencies and manually extracted node files.
 Restore the old node directory separately when reverting the node itself. A
 forced termination or power loss can prevent automatic recovery.
 
-The prebuilt wheels use `0.2.45+spark.h3.sm86.cu130.4` for SM86 and
+The prebuilt wheels use `0.2.45+spark.h3.sm86.cu130.4` for SM86,
+`0.2.45+spark.h3.sm89.cu130.4` for SM89 and
 `0.2.45+spark.h3.sm120.cu130.4` for SM120. The installer rejects a wheel
 for a different architecture. On a newer PyTorch CUDA runtime, it tries the
 packaged cu130 wheel and checks the native entry point after installation.
@@ -140,7 +142,7 @@ then its existing `pip`. uv operations explicitly target the ComfyUI Python.
 uv-managed environments do not need pip. The installer does not install
 either tool automatically. ComfyUI Manager runs the same installer.
 
-For Linux SM86 or Windows/Linux SM89, use the Registry package to build
+For Linux SM86 or SM89, use the Registry package to build
 the backend locally. When extracting the Registry ZIP manually, place
 its root files inside `ComfyUI/custom_nodes/ComfyUI-Spark-H3/`.
 Run this command from `ComfyUI/custom_nodes/` with ComfyUI's Python.
@@ -192,7 +194,7 @@ setting.
 ## Repository independence and offline boundary
 
 Each platform ZIP contains the architecture/CUDA wheel named in the
-table above, compatible with ComfyUI 0.38.x-0.40.x and 0.42.x-0.48.x. On Linux
+table above, compatible with ComfyUI 0.38.x–0.50.x. On Linux
 or Windows x86_64 with CPython 3.12+ it does not clone or import code from the MiniMax-H3, Spark-H3,
 Diffusers, `comfy-aimdo`, or `comfy-kitchen` repositories. It reuses the
 PyTorch, Triton, CUDA integration, and native MiniMax-H3 implementation already

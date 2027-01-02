@@ -39,10 +39,10 @@ $versionSource = Get-Content $versionFile -Raw -Encoding UTF8
 $versionMatch = [regex]::Match($versionSource, '__version__\s*=\s*["'']([0-9]+\.[0-9]+\.[0-9]+)["'']')
 if (-not $versionMatch.Success) { throw "cannot determine ComfyUI version from $versionFile" }
 $comfyVersion = $versionMatch.Groups[1].Value
-$supportedComfySeries = @('0.38', '0.39', '0.40', '0.42', '0.43', '0.44', '0.45', '0.46', '0.47', '0.48')
+$supportedComfySeries = 38..50 | ForEach-Object { "0.$_" }
 $comfySeries = ($comfyVersion -split '\.')[0..1] -join '.'
 if ($supportedComfySeries -notcontains $comfySeries) {
-    throw "ComfyUI $comfyVersion is outside this kit's 0.38.x-0.40.x/0.42.x-0.48.x set"
+    throw "ComfyUI $comfyVersion is outside the supported range 0.38.x-0.50.x"
 }
 Write-Host "ComfyUI $comfyVersion; isolated Kitchen implementation $KitchenImplementation"
 $pattern = "spark_h3_kitchen-$KitchenImplementation+spark.h3.$($identity.architecture).$($identity.cuda_tag).4-*-win_amd64.whl"

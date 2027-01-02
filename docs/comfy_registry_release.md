@@ -8,10 +8,10 @@ backend is already installed or available locally, the installer looks up the
 pinned GitHub Release and extracts the matching `spark-h3-kitchen` wheel.
 ComfyUI keeps its own `comfy-kitchen` installation.
 
-The v0.2.2 Registry build targets `comfyui-v0.2.2`. It supports ComfyUI
-0.38.x–0.40.x and 0.42.x–0.48.x. The Registry package
-requires Python 3.12 or newer. The [metadata template](../comfyui/standalone/pyproject.toml.in)
-contains the node description, including the historical v0.1.3 Linux benchmarks.
+Spark-H3 v0.2.2 supports ComfyUI 0.38.x–0.50.x with Python 3.12 or newer.
+The Registry build targets `comfyui-v0.2.2`. The [metadata template](../comfyui/standalone/pyproject.toml.in)
+declares the full range for new builds. The original v0.2.2 ZIPs retain the
+earlier metadata because compatibility was verified after release.
 
 For v0.2.2, each platform ZIP must contain one `spark-h3-kitchen` wheel,
 version `0.2.45+spark.h3.<arch>.cu130.4`. This applies even when the host
@@ -23,11 +23,12 @@ contain older wheels and cannot supply the v0.2.2 backend.
 | Platform | GPU | GitHub Release asset |
 | --- | --- | --- |
 | Windows x86_64 | SM86 | `ComfyUI-Spark-H3-0.2.2-windows-x86_64-sm86-cu130.zip` |
+| Windows x86_64 | SM89 | `ComfyUI-Spark-H3-0.2.2-windows-x86_64-sm89-cu130.zip` |
 | Windows x86_64 | SM120 | `ComfyUI-Spark-H3-0.2.2-windows-x86_64-sm120-cu130.zip` |
 | Linux x86_64 | SM120 | `ComfyUI-Spark-H3-0.2.2-linux-x86_64-sm120-cu130.zip` |
 
 The Registry package includes node definitions for SM86, SM89 and SM120.
-Linux SM86 and both SM89 platforms require a local backend build.
+On Linux, SM86 and SM89 require a local backend build.
 
 ## Build a local preview
 

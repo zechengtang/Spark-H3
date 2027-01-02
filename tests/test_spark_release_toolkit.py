@@ -122,7 +122,7 @@ def test_generated_windows_kits_select_their_own_architecture(tmp_path):
         validate_source = (kit / "validate.ps1").read_text(encoding="utf-8")
         assert '$KitchenImplementation = "0.2.45"' in validate_source
         assert '[ValidateSet("0.2.45")]' in validate_source
-        assert "$supportedComfySeries" in validate_source
+        assert '$supportedComfySeries = 38..50 | ForEach-Object { "0.$_" }' in validate_source
         assert "supportedBases" not in validate_source
         assert "comfy-kitchen==" not in validate_source
         build_source = (kit / "build.ps1").read_text(encoding="utf-8")
@@ -135,7 +135,7 @@ def test_generated_windows_kits_select_their_own_architecture(tmp_path):
         assert '"0.2.39"' not in build_source
         assert "cuda_tag).4-" in build_source and "cuda_tag).4-" in validate_source
         assert '"0.2.40"' not in build_source
-        assert "0.38.x-0.40.x/0.42.x-0.48.x" in validate_source
+        assert "0.38.x-0.50.x" in validate_source
         assert "ExperimentalCudaRuntime" not in validate_source
         assert "TestTorchCuda" not in validate_source
         check = subprocess.run(
@@ -286,14 +286,19 @@ def test_generated_linux_kit_uses_linux_wheels_and_entrypoints(tmp_path):
                            capture_output=True, text=True)
     assert check.returncode == 0, check.stderr
     assert check.stdout.splitlines() == ["None", "0.2.45", *["None"] * 6, ".so"]
-    for version, supported in [("0.38.2", True), ("0.39.2", True), ("0.40.0", True), ("0.41.0", False),
-                               ("0.42.1", True), ("0.48.1", True), ("0.49.0", False), ("0.50.0", False)]:
+    supported_versions = [f"0.{minor}.0" for minor in range(38, 51)]
+    supported_versions.extend(["0.41.3", "0.49.3", "0.50.99"])
+    for version in [*supported_versions, "0.37.99", "0.51.0", "1.0.0"]:
         (kit / "comfyui_version.py").write_text(f'__version__ = "{version}"\n')
         check = subprocess.run(
             [sys.executable, "-c", "from validate import comfy_identity; from pathlib import Path; comfy_identity(Path('.'))"],
             cwd=kit, capture_output=True, text=True,
         )
-        assert (check.returncode == 0) == supported, check.stderr
+        if version in supported_versions:
+            assert check.returncode == 0, check.stderr
+        else:
+            assert check.returncode != 0
+            assert f"unsupported ComfyUI {version}" in check.stderr
     extension_wheel = kit / "wheelhouse" / "synthetic.whl"
     with zipfile.ZipFile(extension_wheel, "w") as archive:
         archive.writestr("spark_h3_kitchen/backends/cuda/_C.abi3.so", b"linux")

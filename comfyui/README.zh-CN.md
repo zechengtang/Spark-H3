@@ -13,9 +13,9 @@ GeForce RTX 30 系选 SM86，40 系选 SM89，50 系及 RTX PRO 5000/6000 Blackw
 
 ## 安装
 
-Spark-H3 v0.2.2 支持 ComfyUI 0.38.x–0.40.x 和 0.42.x–0.48.x。
-CUDA 13.0 预编译包覆盖 **Windows SM86、Windows SM120 和 Linux SM120**。
-Registry 包不含 wheel，Linux SM86 及两个平台的 SM89 需自行构建后端。
+Spark-H3 v0.2.2 支持 ComfyUI 0.38.x–0.50.x。
+CUDA 13.0 预编译包覆盖 **Windows SM86、SM89、SM120 和 Linux SM120**。
+Registry 包不含 wheel，Linux 下的 SM86 和 SM89 需自行构建后端。
 
 新安装和升级均请依照[中文安装指南](INSTALL.zh-CN.md)，用启动 ComfyUI 的 Python 运行新版 `install.py`。
 安装器仅使用独立的 `spark-h3-kitchen` 0.2.45（构建后缀 `.4`），保留宿主 ComfyUI 所需的官方 `comfy-kitchen`。
