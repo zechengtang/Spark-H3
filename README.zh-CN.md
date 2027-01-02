@@ -31,22 +31,26 @@
 </div>
 
 > [!IMPORTANT]
-> **Spark-H3 v0.2.1 正式发布！**（2026 年 12 月 12 日）
+> **🎉 Spark-H3 v0.2.2 正式发布！**（2027 年 1 月 1 日）
+>
+> 新增 **Independent + Max** 布局，在长视频和高分辨率场景下具有更好的速度与保真度权衡。推荐在 **0.98 MP 和 2 MP** 下尝试 `reblock_layout=independent-max`。
+>
+> **[下载 v0.2.2](https://github.com/zechengtang/Spark-H3/releases/tag/comfyui-v0.2.2)** · [查看消融实验](docs/releases/comfyui-v0.2.2/Spark-H3_quality_time_legend_ZH.png "Diffusers · H20 · BF16 · 20 步")
+
+> [!NOTE]
+> **Spark-Attn 已正式集成至 ComfyUI！**
 >
 > 非常感谢 ComfyUI 团队在 [ComfyUI 0.48.0](https://github.com/Comfy-Org/ComfyUI/releases/tag/v0.48.0) 中正式集成 Spark-Attn！🎉 特别感谢 [Kijai](https://github.com/Comfy-Org/ComfyUI/pull/17988) 为集成 Spark-Attn、提升计算效率和降低显存占用所做的贡献。
 >
-> 在 **Model Sparse Attention** 节点中将 `method` 设为 `spark-attn` 即可使用。
->
-> 如果你使用 Spark-H3 独立节点，可[**升级至 v0.2.1**](https://github.com/zechengtang/Spark-H3/releases/tag/comfyui-v0.2.1) 解决 ComfyUI 0.48.x 下缺少 `spark_attn` 参数的报错。新版还将 `sparse_scope` 的默认值调整为 `joint-video`，并修复了与 HyperFlow-H3(-Flash) 的兼容性问题。
+> 在官方 **Model Sparse Attention** 节点中将 `method` 设为 `spark-attn` 即可使用。
 
-> [!NOTE]
-> **Spark-H3 技术报告（2026 年 11 月 18 日）**
+> [!TIP]
+> **🔥 MAGI-2 社区项目推荐**
 >
-> 我们已发布 Spark-H3 技术报告。[在 arXiv 上阅读](https://arxiv.org/abs/2611.24256)。
-
-> **VPack v0.1.0：** 独立的 ComfyUI 插件，用于压缩 Ref2VA 任务中的参考视频；
-> 推荐使用默认的 `2/5`。
-> **[VPack GitHub 仓库](https://github.com/zechengtang/VPack)**
+> 强烈推荐以下两个 MAGI-2 社区项目！它们集成了包括 **Spark-Attn** 在内的众多高效推理技术。
+>
+> - **ComfyUI** · [Alisson · MAGI-2 for ComfyUI](https://github.com/alisson-anjos/MAGI-2-ComfyUI)
+> - **Tela** · [AIwood · Tela MAGI-2 Studio](https://github.com/slmonker/AIwood-tela-magi2-studio)
 
 ---
 
@@ -105,11 +109,31 @@ with install_h3_spark_attn(
 
 ## 🧩 ComfyUI 安装
 
-独立节点支持 ComfyUI **0.38.x–0.40.x** 和 **0.42.x–0.48.x**。[下载 Spark-H3 v0.2.1](https://github.com/zechengtang/Spark-H3/releases/tag/comfyui-v0.2.1) 时，请按系统（Linux 或 Windows x86_64）和 GPU 架构（SM86、SM89 或 SM120）选择对应的 CUDA 13.0 安装包。独立后端 `spark-h3-kitchen` 与 ComfyUI 官方的 `comfy-kitchen` 并存。ComfyUI 和模型权重需另行安装。
+独立节点适用于原生支持 MiniMax-H3 的 ComfyUI **0.38.x–0.40.x** 和 **0.42.x–0.50.x**。请先安装 ComfyUI 并准备模型权重。预编译包要求 CPython 3.12+、PyTorch（CUDA 13.0+）和支持 BF16 的 NVIDIA 显卡。
 
-关闭 ComfyUI，将安装包解压到 `ComfyUI/custom_nodes/`。用 ComfyUI 的 Python 运行 `ComfyUI/custom_nodes/ComfyUI-Spark-H3/install.py`，再重启 ComfyUI。详见[中文安装指南](comfyui/INSTALL.zh-CN.md)和[示例工作流](comfyui/README.zh-CN.md)。
+按显卡和系统选择 [Spark-H3 v0.2.2](https://github.com/zechengtang/Spark-H3/releases/tag/comfyui-v0.2.2) 安装包。
 
-如需进一步加速 Ref2VA 工作流，可安装独立插件 **[VPack v0.1.0](https://github.com/zechengtang/VPack)**，压缩已编码的参考视频。
+| NVIDIA 显卡 | Windows x86_64 | Linux x86_64 |
+|---|---|---|
+| RTX 30 系列（SM86） | [下载 ZIP](https://github.com/zechengtang/Spark-H3/releases/download/comfyui-v0.2.2/ComfyUI-Spark-H3-0.2.2-windows-x86_64-sm86-cu130.zip) | 本地编译 |
+| RTX 40 系列（SM89） | 本地编译 | 本地编译 |
+| RTX 50 系列、RTX PRO 5000/6000 Blackwell（SM120） | [下载 ZIP](https://github.com/zechengtang/Spark-H3/releases/download/comfyui-v0.2.2/ComfyUI-Spark-H3-0.2.2-windows-x86_64-sm120-cu130.zip) | [下载 ZIP](https://github.com/zechengtang/Spark-H3/releases/download/comfyui-v0.2.2/ComfyUI-Spark-H3-0.2.2-linux-x86_64-sm120-cu130.zip) |
+
+独立后端 `spark-h3-kitchen 0.2.45` 与官方 `comfy-kitchen` 并存。升级时，若安装命令通过 `--kitchen-implementation` 指定了旧版本，请移除该参数及其值。
+
+**使用预编译包安装或升级**
+
+1. 关闭 ComfyUI。升级时，先将旧节点目录移到 `custom_nodes` 之外备份。
+2. 将对应的 ZIP 解压到 `ComfyUI/custom_nodes/`。
+3. 使用启动 ComfyUI 的 Python 运行新版 `ComfyUI/custom_nodes/ComfyUI-Spark-H3/install.py`，然后重启 ComfyUI。
+
+**本地编译**
+
+将 [Registry ZIP](https://github.com/zechengtang/Spark-H3/releases/download/comfyui-v0.2.2/ComfyUI-Spark-H3-0.2.2-registry.zip) 的内容解压到 `ComfyUI/custom_nodes/ComfyUI-Spark-H3/`，在该目录中使用 ComfyUI 的 Python 运行 `install.py --source`，编译成功后重启 ComfyUI。
+
+[中文安装指南](comfyui/INSTALL.zh-CN.md) · [源码构建要求](comfyui/INSTALL.zh-CN.md#cuda-130-源码构建) · [示例工作流](comfyui/README.zh-CN.md#模型与工作流)
+
+如需进一步加速 Ref2VA 工作流，可使用独立插件 **[VPack v0.1.0](https://github.com/zechengtang/VPack)** 压缩已编码的参考视频。推荐使用默认的 `2/5` 设置。
 
 ## 步数约定
 
@@ -123,20 +147,14 @@ Spark 安装器默认按 20 步去噪配置。由于 [`MiniMaxH3Scheduler`](http
 Diffusers 与 ComfyUI 是两条独立的实现路线。下面分开记录两者的进展，
 避免将后端算子、ComfyUI 打包和兼容性工作混为一谈。
 
-### Diffusers / Python
+### Diffusers
 
 | 状态 | 项目 | 资料 |
 |---|---|---|
-| ✅ 已实现 | MiniMax-H3 的 Spark attention 集成，以及支持 SM80、SM86、SM89 和 SM120 的融合算子 | [使用与算子文档](h3_sparse_attention/README.md) · [性能对照表](docs/kernel_performance_matrix.md) |
-| ✅ 已实现 | Ref2VA pipeline 支持及已发布的推理示例 | [Spark-Ref2VA 预览](https://zechengtang.github.io/Spark-H3/#spark-ref2va-preview) |
-| 🗓️ 计划中 | 支持 SM90 和 SM100 的融合 Spark 算子 | 待硬件资源到位 |
-| ✅ 已发布 | Spark-H3 技术报告 | [arXiv:2611.24256](https://arxiv.org/abs/2611.24256) |
-
-### SM90 动态长度缓存修复（2026 年 12 月 3 日）
-
-修复了仅影响 Diffusers 推理路径的 SM90 动态长度内核缓存问题。首次模型推理不受影响；
-在同一进程中进行后续推理时，若文本/上下文 token 数发生变化，复用首次编译的 Spark 内核可能导致结果错误。
-修复后，尾块边界按运行时长度处理，支持跨文本长度安全复用缓存。ComfyUI 推理路径不受影响。
+| ✅ 已实现 | MiniMax-H3 的 Spark 注意力集成，融合算子支持 SM80、SM86、SM89、SM90（在 NVIDIA H20 上编译）和 SM120 | [使用与算子文档](h3_sparse_attention/README.md) · [性能对照表](docs/kernel_performance_matrix.md) |
+| ✅ 已实现 | 针对 Ref2VA 任务的进一步优化 | [VPack（ComfyUI 参考视频压缩）](https://github.com/zechengtang/VPack/blob/main/README.zh-CN.md) · [`sparse_scope` 说明](docs/sparse_scope.md) |
+| 🗓️ 计划中 | 支持 SM100 的融合 Spark 算子 | 等待 GPU 资源 |
+| ✅ 已发布 | Spark-H3 技术报告（2026 年 11 月 18 日） | [arXiv:2611.24256](https://arxiv.org/abs/2611.24256) |
 
 ### ComfyUI
 
@@ -149,6 +167,7 @@ Diffusers 与 ComfyUI 是两条独立的实现路线。下面分开记录两者�
 | v0.1.5 | 2026-10-19 | ✅ 已发布 | 通过 comfy-kitchen 0.2.39 新增 ComfyUI 0.42.x 支持；发布 Linux 和 Windows 的 SM86/SM89/SM120 安装包，每包也内置适配 ComfyUI 0.38.x–0.40.x 的 wheel | [发布说明](https://github.com/zechengtang/Spark-H3/releases/tag/comfyui-v0.1.5) |
 | v0.2.0 | 2026-11-06 | ✅ 已发布 | 通过独立后端解耦 Spark-H3 与 ComfyUI 官方 `comfy-kitchen` 依赖；支持 ComfyUI 0.38.x–0.40.x 和 0.42.x–0.47.x；推荐使用速度和稳定性经过更充分测试的默认 0.2.37 后端 | [发布说明](https://github.com/zechengtang/Spark-H3/releases/tag/comfyui-v0.2.0) |
 | v0.2.1 | 2026-12-12 | ✅ 已发布 | 新增 ComfyUI 0.48.x 和 HyperFlow H3 Flash 支持，将默认稀疏范围调整为 `joint-video`，修复 ComfyUI Windows 便携版安装问题。沿用 v0.2.0 的预编译 CUDA wheel。 | [发布说明](https://github.com/zechengtang/Spark-H3/releases/tag/comfyui-v0.2.1) |
+| v0.2.2 | 2027-01-01 | ✅ 已发布 | 升级至 `spark-h3-kitchen 0.2.45`，优化精确计算内核，新增 `independent-max` 布局和 Ref2VA 的 `sep-video` 稀疏范围。 | [发布说明](https://github.com/zechengtang/Spark-H3/releases/tag/comfyui-v0.2.2) |
 
 ## 🤝 致谢
 
